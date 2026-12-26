@@ -17,7 +17,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class WebViewProfileIsolationTest {
     @Test fun clearingDefaultProfileDoesNotClearNamedProfileCookies() {
-        assumeTrue("WebView provider does not support MULTI_PROFILE",
+        assertTrue("WebView provider must support MULTI_PROFILE for this isolation test",
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
 
         val instrumentation = InstrumentationRegistry.getInstrumentation()
