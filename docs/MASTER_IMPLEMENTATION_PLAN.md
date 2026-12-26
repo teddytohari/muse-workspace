@@ -4,7 +4,9 @@
 
 - Product target: Android-first.
 - Priority: Balanced (feature completeness, reliability/security, and performance).
-- Android Smart Group target: concurrent execution for 2–50 members.
+- Android Smart Group target: concurrent execution for 2–50 selected accounts total, including the leader.
+
+For Smart Group capacity, 50 means 50 accounts in total: one leader plus up to 49 other accounts. This definition is part of the product acceptance criteria and must not be changed without owner approval.
 - Reference test device: Android with 6 GB RAM.
 - Cross-platform rule: preserve Windows behavior where applicable, but implement Android behavior with Android-native architecture.
 - Current phase: Stage 0 — baseline and mapping.
@@ -43,6 +45,9 @@ This plan follows the product directive supplied by the project owner. The produ
 - docs/FEATURE_ACCEPTANCE_MATRIX.md
 - docs/IMPLEMENTATION_BASELINE.md
 - docs/CLAUDE_PATCH_REVIEW.md
+- docs/DEPENDENCY_MAP.md
+- docs/RISK_REGISTER.md
+- docs/TEST_STRATEGY.md
 
 ### Acceptance criteria
 
@@ -81,7 +86,7 @@ This plan follows the product directive supplied by the project owner. The produ
 
 ### Product requirement
 
-A group containing 2–50 members must support genuinely overlapping work by different members. A group with 50 visible rows but only 10 usable member sessions does not satisfy the requirement. Silently serializing all member work or substituting batch mode is not acceptable.
+A group containing 2–50 selected accounts total, including its leader, must support genuinely overlapping work by different member accounts. At the maximum, this is one leader plus up to 49 other accounts. A group with 50 visible rows but only 10 usable member sessions does not satisfy the requirement. Silently serializing all member work or substituting batch mode is not acceptable.
 
 ### Investigation and implementation
 
@@ -92,12 +97,12 @@ A group containing 2–50 members must support genuinely overlapping work by dif
 5. Keep cookies, profiles, chat anchors, message IDs, approval state, attachments, and task results scoped to the correct account/session.
 6. Prevent two groups from claiming the same account Session concurrently.
 7. Define cancellation, timeout, retry, reconnect, process death, and uncertain-send behavior.
-8. Profile memory, CPU, WebView renderer count, battery, ANR, and task completion at 2, 5, 10, 20, and 50 members on the 6 GB reference device.
+8. Profile memory, CPU, WebView renderer count, battery, ANR, and task completion at 2, 5, 10, 20, and 50 selected accounts (including leader) on the 6 GB reference device.
 9. Do not select an architecture solely from source-level assumptions. Compare measured alternatives before finalizing.
 
 ### Acceptance
 
-- All 2–50 members remain represented and actionable.
+- All 2–50 selected accounts, including the leader, remain represented and actionable.
 - At 50 members, independent member tasks have overlapping execution intervals; the implementation is not secretly serial.
 - No task, message, approval, attachment, or result crosses account/session boundaries.
 - No duplicate send occurs due to timeout/retry.
