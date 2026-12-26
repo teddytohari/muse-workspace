@@ -64,6 +64,8 @@ jobs:
           echo "=== Runner resources ==="
           free -h || true
           df -h || true
+          echo "=== KVM availability ==="
+          ls -l /dev/kvm || true
           echo "=== ADB devices ==="
           adb devices -l || true
           echo "=== Emulator processes ==="
@@ -108,12 +110,14 @@ jobs:
           required = (
               "clearingDefaultProfileDoesNotClearNamedProfileCookies",
               "namedProfilesKeepIndependentCookieStores",
+              "destroyingAndRecreatingWebViewKeepsNamedProfileData",
+              "deletingProfileAfterWebViewDestroyAllowsFreshProfile",
           )
           missing = [name for name in required if not any(name in item for item in names)]
           if missing:
               print("ERROR: Required tests missing:", ", ".join(missing))
               sys.exit(1)
-          if total < 2 or failures or errors or skipped:
+          if total < 4 or failures or errors or skipped:
               print("ERROR: Both isolation tests must execute and pass without skips.")
               sys.exit(1)
           PY
