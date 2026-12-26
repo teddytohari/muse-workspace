@@ -4,7 +4,7 @@
 
 - Primary platform: Android.
 - Priority: Balanced.
-- Android Smart Group: concurrent execution, target 2–50 members.
+- Android Smart Group: concurrent execution, target 2–50 selected accounts total, including the leader.
 - Reference device: Android with 6 GB RAM.
 - Windows functionality must not be broken by Android-first work.
 
@@ -24,9 +24,9 @@
 | Multiple accounts | Separate WebView profiles are used when WebView MULTI_PROFILE is supported; non-default Session calls WebViewCompat.setProfile. | Partial | Verify supported WebView versions, fallback behavior, profile isolation, login persistence, and account removal. |
 | Default account cleanup | Removing default calls global CookieManager.removeAllCookies and WebStorage.deleteAllData; named profiles use ProfileStore cleanup. | Partial / risk | Test whether any non-default profile data is affected on each supported WebView version. |
 | Account/chat Session retention | MainActivity retains the three most recently opened account chats; disposed sessions stop loading, detach and destroy WebView. | Implemented with lifecycle limits | Verify memory behavior, restoration, and no stale callbacks after destruction. |
-| Smart Group creation | UI accepts 2–50 account IDs and allows selecting a leader and optional roles. | Implemented | Verify persistence, edit/delete, account removal, and 50-member UI. |
+| Smart Group creation | UI accepts 2–50 account IDs and allows selecting a leader and optional roles. Product capacity means 2–50 accounts total, with the leader included. | Implemented | Verify persistence, edit/delete, account removal, and 50-member UI. |
 | Smart Group active member pages | GroupChat creates one leader Session plus at most nine other Sessions. Members after the tenth have no Muse page/button in that group view. | Partial | Remove the functional ceiling without compromising 6 GB stability; instrument active Session count. |
-| Smart Group concurrency | Group operations use a shared page Mutex; peer reading/polling and member action collection are sequential in the inspected flow. | Partial / requirement not met | Prove overlapping independent work for 2, 5, 10, 20, and 50 members; do not mark concurrent based on visible membership. |
+| Smart Group concurrency | Group operations use a shared page Mutex; peer reading/polling and member action collection are sequential in the inspected flow. | Partial / requirement not met | Prove overlapping independent work for 2, 5, 10, 20, and 50 selected accounts including leader; do not mark concurrent based on visible membership. |
 | Smart Group relay | Leader Session reads Muse Network contacts and sends through the leader's Muse account. | Implemented basic flow | Verify contact mapping, recipients, message delivery, duplicate behavior, failure recovery, and account identity. |
 | Advanced orchestration modes | README lists Simultaneous/Parallel, Review, Relay, Team Leader, Hybrid and related AI/agent modes as Windows-only or not available in Android APK. | Missing on Android | Define which modes are in Android MVP and implement only with explicit acceptance tests. |
 | Group chat transcript | Peer logs are merged by timestamp and own repeated messages are deduplicated within a 60-second window. | Implemented | Test ordering, collisions, duplicate semantics, stale logs, and process recreation. |
@@ -58,7 +58,7 @@
 
 A PASS requires all of the following:
 
-1. A group can contain 2–50 members.
+1. A group can contain 2–50 selected accounts total, including the leader (50 means one leader plus up to 49 other accounts).
 2. Every member is actionable, not merely visible.
 3. Work initiated for different members has overlapping execution intervals.
 4. Per-member Session/profile/chat identity is preserved.
