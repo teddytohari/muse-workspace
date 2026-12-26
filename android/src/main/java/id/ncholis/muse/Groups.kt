@@ -32,6 +32,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.text.DateFormat
 import java.time.Instant
 import java.util.Date
@@ -147,21 +148,38 @@ private data class MuseCard(val account: Account, val title: String, val detail:
 
 private const val uploadLimit = 15 * 1024 * 1024
 
+/**
+ * Reads at most [limit] bytes plus one detection byte.
+ * Returns null for oversized input and never buffers the excess payload.
+ */
+internal fun readLimitedBytes(input: InputStream, limit: Int): ByteArray? {
+    require(limit >= 0) { "limit must not be negative" }
+    val out = ByteArrayOutputStream(minOf(limit, 32768))
+    val buffer = ByteArray(32768)
+    while (true) {
+        val remaining = limit - out.size()
+        val requested = minOf(buffer.size, remaining + 1)
+        val count = input.read(buffer, 0, requested)
+        if (count < 0) return out.toByteArray()
+        if (count == 0) {
+            val next = input.read()
+            if (next < 0) return out.toByteArray()
+            if (out.size() == limit) return null
+            out.write(next)
+        } else {
+            if (count > remaining) return null
+            out.write(buffer, 0, count)
+        }
+    }
+}
+
 private fun readUpload(context: Context, uri: Uri): Upload? = runCatching {
     val resolver = context.contentResolver
     val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(0) else null
     }.orEmpty().ifBlank { "berkas" }
-    // Batas dibaca lebih satu byte agar berkas kebesaran ketahuan tanpa memuat seluruhnya.
     val bytes = resolver.openInputStream(uri)!!.use { input ->
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(32768)
-        while (out.size() <= uploadLimit) {
-            val n = input.read(buffer)
-            if (n < 0) break
-            out.write(buffer, 0, n)
-        }
-        out.toByteArray()
+        readLimitedBytes(input, uploadLimit) ?: return@runCatching null
     }
     Upload(name, bytes.size, JSONObject().put("name", name).put("type", resolver.getType(uri).orEmpty())
         .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
