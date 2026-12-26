@@ -12,7 +12,6 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -72,7 +71,7 @@ class WebViewProfileIsolationTest {
     }
 
     @Test fun namedProfilesKeepIndependentCookieStores() {
-        assumeTrue("WebView provider does not support MULTI_PROFILE",
+        assertTrue("WebView provider must support MULTI_PROFILE for this isolation test",
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
 
         val instrumentation = InstrumentationRegistry.getInstrumentation()
