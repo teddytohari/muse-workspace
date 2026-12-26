@@ -18,6 +18,14 @@
 - GitHub Actions runs endpoint returned total_count 0 at inspection time.
 - Repository releases endpoint returned an empty list; README download links point to upstream ncholis/muse-workspace releases, not a release asset in this repository.
 
+## Evidence interpretation
+
+- Source observation means a behavior or configuration was found in the inspected repository; it does not prove runtime success or failure.
+- Runtime finding requires an executed test on a named environment. No Android runtime defect is classified as reproduced in this remote-only baseline.
+- Risk is a plausible adverse outcome inferred from source and requires targeted testing to establish impact.
+- NOT RUN is neither PASS nor FAIL.
+- For device tests, record Android OS, device model/RAM, Android System WebView package/version, app commit SHA, steps, logs, and result.
+
 ## Source inventory
 
 ### Android
