@@ -82,7 +82,7 @@ jobs:
           import sys
           import xml.etree.ElementTree as ET
 
-          paths = glob.glob("app/build/outputs/androidTest-results/connected/**/*.xml", recursive=True)
+          paths = glob.glob("build/outputs/androidTest-results/connected/**/*.xml", recursive=True)
           if not paths:
               print("ERROR: No connected Android test XML reports were produced.")
               sys.exit(1)
@@ -123,9 +123,9 @@ jobs:
         with:
           name: android-instrumentation-results
           path: |
-            android/app/build/outputs/androidTest-results/
-            android/app/build/reports/androidTests/
-            android/app/build/reports/tests/
+            android/build/outputs/androidTest-results/
+            android/build/reports/androidTests/
+            android/build/reports/tests/
           if-no-files-found: warn
       - name: Require emulator and instrumentation success
         if: always()
