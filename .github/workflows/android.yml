@@ -14,7 +14,8 @@ permissions:
 
 jobs:
   android:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -25,7 +26,7 @@ jobs:
         with:
           packages: platform-tools
       - name: Install Android SDK platform and build tools
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
       - uses: gradle/actions/setup-gradle@v4
       - name: Build beta APK
         working-directory: android
@@ -34,12 +35,104 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon testBetaUnitTest
       - name: Run WebView profile instrumentation tests
+        id: webview-emulator
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           profile: pixel_2
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
           disable-animations: true
           working-directory: android
-          script: ./gradlew --no-daemon connectedBetaAndroidTest
+          script: |
+            set -euo pipefail
+            echo "=== Emulator identity ==="
+            adb devices -l
+            adb shell getprop ro.build.version.sdk
+            adb shell getprop sys.boot_completed
+            adb shell settings put global window_animation_scale 0
+            adb shell settings put global transition_animation_scale 0
+            adb shell settings put global animator_duration_scale 0
+            echo "=== Run instrumentation tests ==="
+            ./gradlew --no-daemon connectedBetaAndroidTest --stacktrace
+      - name: Emulator diagnostics
+        if: always()
+        run: |
+          echo "=== Runner resources ==="
+          free -h || true
+          df -h || true
+          echo "=== ADB devices ==="
+          adb devices -l || true
+          echo "=== Emulator processes ==="
+          ps aux | grep -E '[e]mulator|[q]emu' || true
+          echo "=== Emulator and system properties ==="
+          adb shell getprop ro.build.version.sdk || true
+          adb shell getprop sys.boot_completed || true
+          echo "=== Recent logcat ==="
+          adb logcat -d -t 1500 2>&1 | tail -n 300 || true
+      - name: Verify both cookie isolation tests executed
+        if: always()
+        working-directory: android
+        run: |
+          python3 - <<'PY'
+          import glob
+          import sys
+          import xml.etree.ElementTree as ET
+
+          paths = glob.glob("app/build/outputs/androidTest-results/connected/**/*.xml", recursive=True)
+          if not paths:
+              print("ERROR: No connected Android test XML reports were produced.")
+              sys.exit(1)
+
+          total = failures = errors = skipped = 0
+          names = []
+          for path in paths:
+              root = ET.parse(path).getroot()
+              suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+              for suite in suites:
+                  total += int(suite.attrib.get("tests", 0))
+                  failures += int(suite.attrib.get("failures", 0))
+                  errors += int(suite.attrib.get("errors", 0))
+                  skipped += int(suite.attrib.get("skipped", 0))
+                  for case in suite.iter("testcase"):
+                      names.append(case.attrib.get("classname", "") + "." + case.attrib.get("name", ""))
+
+          print("Instrumentation tests:", total)
+          print("Failures:", failures, "Errors:", errors, "Skipped:", skipped)
+          for name in names:
+              print("TEST:", name)
+
+          required = (
+              "clearingDefaultProfileDoesNotClearNamedProfileCookies",
+              "namedProfilesKeepIndependentCookieStores",
+          )
+          missing = [name for name in required if not any(name in item for item in names)]
+          if missing:
+              print("ERROR: Required tests missing:", ", ".join(missing))
+              sys.exit(1)
+          if total < 2 or failures or errors or skipped:
+              print("ERROR: Both isolation tests must execute and pass without skips.")
+              sys.exit(1)
+          PY
+      - name: Upload Android test reports and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-instrumentation-results
+          path: |
+            android/app/build/outputs/androidTest-results/
+            android/app/build/reports/androidTests/
+            android/app/build/reports/tests/
+          if-no-files-found: warn
+      - name: Require emulator and instrumentation success
+        if: always()
+        env:
+          EMULATOR_OUTCOME: ${{ steps.webview-emulator.outcome }}
+        run: |
+          if [ "$EMULATOR_OUTCOME" != "success" ]; then
+            echo "ERROR: Emulator/instrumentation step did not succeed: $EMULATOR_OUTCOME"
+            exit 1
+          fi
