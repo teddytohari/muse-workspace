@@ -208,11 +208,21 @@ const dots = () => h('span', { className: 'dots', role: 'img', ariaLabel: 'Sedan
 const spoken = {};
 const stations = new Map();
 
+function avatarFingerprint(dataUrl) {
+  if (!dataUrl) return '';
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < dataUrl.length; i++) {
+    hash ^= dataUrl.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${dataUrl.length}:${(hash >>> 0).toString(16)}`;
+}
+
 function stationCacheKey(a, i) {
   const seen = glance[a.id];
   return [
     a.id, a.alias, a.pinned, a.logged_in, a.direct,
-    a.avatar ? `${a.avatar.length}:${a.avatar.slice(-12)}` : '',
+    avatarFingerprint(a.avatar),
     a.quota?.plan_used_percent ?? '', a.quota?.extra_used_percent ?? '', a.quota?.updated_at_ms ?? '',
     i, unreadAccounts[a.id]?.count ?? 0,
     seen?.working ?? false, seen?.last ?? '', seen?.approvals?.[0]?.title ?? '',
