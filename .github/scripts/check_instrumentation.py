@@ -94,9 +94,14 @@ def verify_instrumentation_reports(
     if missing:
         errors.append(f"ERROR: Required tests missing: {', '.join(missing)}")
 
-    if len(names) < len(required_tests):
+    required_set = set(required_tests)
+    unexpected = sorted(name for name in counts if name not in required_set)
+    if unexpected:
+        errors.append(f"ERROR: Unexpected tests found: {', '.join(unexpected)}")
+
+    if len(names) != len(required_tests):
         errors.append(
-            f"ERROR: Expected at least {len(required_tests)} executed tests, found {len(names)}."
+            f"ERROR: Expected exactly {len(required_tests)} executed tests, found {len(names)}."
         )
 
     if total_failures or total_errors or total_skipped:
@@ -106,7 +111,7 @@ def verify_instrumentation_reports(
         messages.extend(errors)
         return False, messages
 
-    messages.append(f"OK: All {len(required_tests)} required instrumentation tests passed without duplicates or skips.")
+    messages.append(f"OK: Exactly {len(required_tests)} required instrumentation tests passed without duplicates or skips.")
     return True, messages
 
 

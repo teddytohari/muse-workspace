@@ -206,6 +206,7 @@ class WebViewProfileIsolationTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val url = "https://example.com/"
+        val cookieName = "muse_delete_" + UUID.randomUUID().toString().replace("-", "")
         val profileName = "muse-delete-" + UUID.randomUUID()
         val createdProfiles = LinkedHashSet<String>()
         val activeWebViews = mutableListOf<WebView>()
@@ -215,23 +216,63 @@ class WebViewProfileIsolationTest {
             instrumentation.runOnMainSync {
                 val store = ProfileStore.getInstance()
                 createdProfiles += profileName
-                store.getOrCreateProfile(profileName)
+                val profile = store.getOrCreateProfile(profileName)
+                profile.cookieManager.setCookie(url, "$cookieName=before-delete; Path=/; Secure")
+                profile.cookieManager.flush()
                 webView = WebView(context).also { activeWebViews += it }
                 WebViewCompat.setProfile(webView!!, profileName)
                 webView!!.loadDataWithBaseURL(url, "<html>lifecycle</html>", "text/html", "UTF-8", null)
             }
             instrumentation.waitForIdleSync()
             instrumentation.runOnMainSync {
+                val profile = ProfileStore.getInstance().getProfile(profileName)
+                assertNotNull("Expected created profile '$profileName' to exist before deletion", profile)
+                assertTrue(
+                    "Expected marker cookie on '$profileName' before deletion",
+                    profile!!.cookieManager.getCookie(url).orEmpty().contains("$cookieName=before-delete")
+                )
                 val retiring = webView
                 webView = null
                 if (retiring != null) {
                     activeWebViews.remove(retiring)
                     WebViewTestCleanup.destroyWebView(retiring)
                 }
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
                 val store = ProfileStore.getInstance()
-                runCatching { store.deleteProfile(profileName) }
+                val deleted = try {
+                    store.deleteProfile(profileName)
+                } catch (e: IllegalStateException) {
+                    throw AssertionError(
+                        "WebView still retains profile '$profileName' after WebView.destroy(); " +
+                            "deletion is deferred and cannot be verified as deleted in this process.",
+                        e
+                    )
+                }
+                assertTrue(
+                    "Expected ProfileStore.deleteProfile('$profileName') to return true after WebView destroy, but returned false",
+                    deleted
+                )
+                assertFalse(
+                    "Deleted profile '$profileName' must no longer appear in ProfileStore.allProfileNames",
+                    profileName in store.allProfileNames
+                )
+                assertNull(
+                    "Deleted profile '$profileName' must not be returned by getProfile()",
+                    store.getProfile(profileName)
+                )
+
                 val recreated = store.getOrCreateProfile(profileName)
-                assertNotNull(recreated.cookieManager)
+                assertNotNull("Recreated profile '$profileName' must expose a CookieManager", recreated.cookieManager)
+                assertTrue(
+                    "Recreated profile '$profileName' must be listed in ProfileStore.allProfileNames",
+                    profileName in store.allProfileNames
+                )
+                assertFalse(
+                    "Fresh recreated profile '$profileName' must not retain cookies from deleted profile",
+                    recreated.cookieManager.getCookie(url).orEmpty().contains("$cookieName=")
+                )
             }
         } finally {
             val remainingWebViews = LinkedHashSet<WebView>().apply {
@@ -243,7 +284,7 @@ class WebViewProfileIsolationTest {
                 webViews = remainingWebViews,
                 defaultCookieManager = null,
                 defaultCookieMarkers = emptyList(),
-                namedProfiles = createdProfiles.map { Triple(it, url, emptyList()) },
+                namedProfiles = createdProfiles.map { Triple(it, url, listOf(cookieName)) },
             )
         }
     }

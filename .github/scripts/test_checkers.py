@@ -258,6 +258,24 @@ class CheckInstrumentationTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertTrue(any("does not match testcase count" in m for m in msgs))
 
+    def test_eight_testcases_fails(self):
+        cases = _required_cases() + [("id.ncholis.muse.ExtraTest", "unexpectedExtraCase", "")]
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_xml(tmp, "TEST-eight.xml", _suite_xml(cases))
+            ok, msgs = check_instrumentation.verify_instrumentation_reports(tmp)
+            self.assertFalse(ok)
+            self.assertTrue(any("Expected exactly 7 executed tests, found 8." in m for m in msgs))
+            self.assertTrue(any("Unexpected tests found" in m for m in msgs))
+
+    def test_six_testcases_fails(self):
+        cases = _required_cases()[:6]
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_xml(tmp, "TEST-six.xml", _suite_xml(cases))
+            ok, msgs = check_instrumentation.verify_instrumentation_reports(tmp)
+            self.assertFalse(ok)
+            self.assertTrue(any("Expected exactly 7 executed tests, found 6." in m for m in msgs))
+            self.assertTrue(any("Required tests missing" in m for m in msgs))
+
 
 if __name__ == "__main__":
     unittest.main()
