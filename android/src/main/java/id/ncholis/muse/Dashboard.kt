@@ -88,7 +88,7 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
     var failed by remember { mutableIntStateOf(0) }
     val blocked = MuseVpn.blocked
     LaunchedEffect(blocked) { if (blocked) queue = emptyList() }
-    val updating = queue.firstOrNull()?.takeUnless { blocked }
+    val updating = activeRefresh(queue, blocked, tab, groupId)
     if (updating != null) key(updating) {
         RefreshAccount(updating, prefs) { success ->
             if (!success) failed++
