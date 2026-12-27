@@ -46,7 +46,12 @@ fun HostedPage(session: Session, visible: Boolean, modifier: Modifier = Modifier
 }
 
 @Composable
-fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: SharedPreferences? = null) {
+fun ColumnScope.Tasks(
+    accounts: List<Account>,
+    open: (String) -> Unit,
+    prefs: SharedPreferences? = null,
+    validAccounts: List<Account> = accounts,
+) {
     val context = LocalContext.current
     val registry = AppTasks.registry
     LaunchedEffect(context) { AppTasks.init(context) }
@@ -55,7 +60,8 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
     val queue by registry.queueFlow.collectAsState()
     val history by registry.historyFlow.collectAsState()
 
-    val validIds = remember(accounts) { accounts.map { it.id }.toSet() }
+    val validIds = remember(validAccounts) { validAccounts.map { it.id }.toSet() }
+    val syncableIds = remember(accounts) { accounts.map { it.id }.toSet() }
     LaunchedEffect(validIds) {
         registry.pruneOrphanAccounts(validIds)
     }
@@ -66,7 +72,7 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
     var showAccountMenu by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
 
-    // Keep accountFilterId valid if an account is deleted.
+    // Keep accountFilterId valid only while the account still exists (not tied to quota availability).
     LaunchedEffect(validIds, accountFilterId) {
         if (accountFilterId != null && accountFilterId !in validIds) accountFilterId = null
     }
@@ -87,8 +93,8 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
     val overview = remember(cache, validIds, queue, history) {
         computeTaskOverview(cache, validIds, queue, history)
     }
-    val filteredRows = remember(cache, accounts, statusFilter, kindFilter, accountFilterId, nowMs) {
-        buildFilteredTaskRows(cache, accounts, statusFilter, kindFilter, accountFilterId, nowMs)
+    val filteredRows = remember(cache, validAccounts, statusFilter, kindFilter, accountFilterId, nowMs) {
+        buildFilteredTaskRows(cache, validAccounts, statusFilter, kindFilter, accountFilterId, nowMs)
     }
 
     val days = remember(filteredRows) {
@@ -112,7 +118,7 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
         }
         TextButton(
             onClick = { registry.enqueueAll(accounts) },
-            enabled = accounts.isNotEmpty() && activeJobs.size < accounts.size,
+            enabled = accounts.isNotEmpty() && activeJobs.count { it.accountId in syncableIds } < accounts.size,
         ) {
             Text(if (cache.isEmpty()) "Baca jadwal" else "Perbarui")
         }
@@ -229,13 +235,13 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
                                 )
                             }
                             Box {
-                                val selectedName = accounts.firstOrNull { it.id == accountFilterId }?.name ?: "Semua akun"
+                                val selectedName = validAccounts.firstOrNull { it.id == accountFilterId }?.name ?: "Semua akun"
                                 TextButton({ showAccountMenu = true }) {
                                     Text(selectedName, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 DropdownMenu(showAccountMenu, { showAccountMenu = false }) {
                                     DropdownMenuItem({ Text("Semua akun") }, { accountFilterId = null; showAccountMenu = false })
-                                    accounts.forEach { a ->
+                                    validAccounts.forEach { a ->
                                         DropdownMenuItem({ Text(a.name) }, { accountFilterId = a.id; showAccountMenu = false })
                                     }
                                 }
@@ -245,7 +251,7 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
                 }
             }
 
-            if (accounts.isEmpty()) {
+            if (validAccounts.isEmpty()) {
                 item(key = "no-accounts") { Text("Masuk ke akun Muse untuk melihat jadwal.", color = c.onSurfaceVariant) }
             } else if (filteredRows.isEmpty()) {
                 item(key = "empty-tasks") {
@@ -261,7 +267,7 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
             days.forEach { (day, list) ->
                 item(key = "hari-$day") { Text(day, style = t.titleMedium) }
                 itemsIndexed(list, key = { idx, row -> "${row.accountId}-${row.task.title}-${row.task.next}-$idx" }) { index, row ->
-                    val account = accounts.firstOrNull { it.id == row.accountId } ?: return@itemsIndexed
+                    val account = validAccounts.firstOrNull { it.id == row.accountId } ?: return@itemsIndexed
                     Surface(onClick = { open(account.id) }, shape = MaterialTheme.shapes.large, modifier = Modifier.rise(index).fillMaxWidth()) {
                         Row(
                             Modifier.padding(14.dp),
@@ -305,20 +311,23 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
                 }
             }
 
-            if (accounts.isNotEmpty()) {
+            if (validAccounts.isNotEmpty()) {
                 item(key = "account-status-header") {
                     Text("Status per akun", style = t.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
                 }
-                items(accounts, key = { "acct-${it.id}" }) { a ->
+                items(validAccounts, key = { "acct-${it.id}" }) { a ->
                     val cached = cache[a.id]
                     val activeJob = activeJobs.firstOrNull { it.accountId == a.id }
                     val lastHistory = history.firstOrNull { it.accountId == a.id }
+                    val canSync = a.id in syncableIds
                     val statusLine = when {
                         activeJob != null -> "${activeJob.status.label} (posisi #${queuePositionOf(queue, activeJob.id) ?: 1})"
                         cached != null -> {
                             val staleTag = if (isTaskCacheStale(cached.updatedAtMs, nowMs)) " · usang" else ""
-                            "${cached.items.size} tugas · dibaca ${formatTaskTimestamp(cached.updatedAtMs, cached.zoneId)}$staleTag"
+                            val syncNote = if (!canSync) " · kuota belum tersedia" else ""
+                            "${cached.items.size} tugas · dibaca ${formatTaskTimestamp(cached.updatedAtMs, cached.zoneId)}$staleTag$syncNote"
                         }
+                        !canSync -> if (a.login) "Perlu masuk untuk menyinkronkan." else "Menunggu status kuota."
                         lastHistory?.status == TaskJobStatus.FAILED -> "Gagal: ${lastHistory.error}"
                         else -> "Belum diperiksa."
                     }
@@ -327,7 +336,7 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
                             Text(a.name, style = t.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(statusLine, style = t.bodySmall, color = if (lastHistory?.status == TaskJobStatus.FAILED && cached == null) c.error else c.onSurfaceVariant)
                         }
-                        if (activeJob == null) {
+                        if (activeJob == null && canSync) {
                             TextButton({ registry.enqueueAccount(a) }) { Text("Sinkronkan") }
                         }
                     }
@@ -351,7 +360,7 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
                 }
                 items(history, key = { "hist-${it.id}" }) { h ->
                     val canRetry = (h.status == TaskJobStatus.FAILED || h.status == TaskJobStatus.CANCELLED) &&
-                        h.accountId in validIds && activeJobs.none { it.accountId == h.accountId }
+                        h.accountId in syncableIds && activeJobs.none { it.accountId == h.accountId }
                     Surface(shape = MaterialTheme.shapes.medium, color = c.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -373,7 +382,7 @@ fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: Sh
                             if (canRetry) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                     TextButton({
-                                        val name = accounts.firstOrNull { it.id == h.accountId }?.name
+                                        val name = validAccounts.firstOrNull { it.id == h.accountId }?.name
                                         registry.retry(h.id, accountNameOverride = name)
                                     }) { Text("Ulangi") }
                                 }

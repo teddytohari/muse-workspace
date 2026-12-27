@@ -151,7 +151,7 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
     } else if (tab == 3) {
         Skills(prefs)
     } else if (tab == 4) {
-        Tasks(connected, open, prefs)
+        Tasks(connected, open, prefs, validAccounts = all)
     } else if (tab == 5) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
             Text("Pengaturan", Modifier.padding(6.dp, 4.dp, 6.dp, 14.dp), style = t.headlineSmall)
@@ -466,8 +466,8 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
         // Penanda meluncur ke tab yang dibuka (instan saat Mode Ringan).
         Box(Modifier.offset { IntOffset(at.roundToPx(), 0) }.width(slot).height(56.dp).background(Color.White.copy(alpha = .12f), corners.medium))
         val taskCache by AppTasks.registry.cacheFlow.collectAsState()
-        val activeTasks = remember(taskCache, connected) {
-            val valid = connected.map { it.id }.toSet()
+        val activeTasks = remember(taskCache, ids) {
+            val valid = ids.toSet()
             taskCache.filterKeys { it in valid }.values.sumOf { c -> c.items.count { !it.paused } }
         }
         Row {

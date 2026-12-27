@@ -220,4 +220,49 @@ class TaskManagerTest {
         registry.pruneOrphanAccounts(setOf("keep"))
         assertEquals(listOf("keep"), registry.queueFlow.value.map { it.accountId })
     }
+
+    @Test fun validAccountWithNullQuotaRetainsCacheAndMatchesDiagnostics() {
+        val registry = TaskRegistry(nowProvider = { 10_000L }, zoneProvider = { "UTC" })
+        val connected = account("connected", "Aktif")
+        val unknownQuota = Account(
+            id = "null-quota",
+            name = "Kuota Belum Terbaca",
+            tags = "",
+            pinned = false,
+            quota = "Belum diperiksa",
+            extra = -1,
+            reset = "",
+            time = 0L,
+        )
+        assertNull(unknownQuota.percent)
+
+        // Seed cache for both accounts, plus a paused job for unknownQuota and a deleted orphan.
+        registry.enqueueAccount(connected)
+        val cRun = registry.startNext()!!
+        registry.complete(cRun.id, cRun.runToken, listOf(Scheduled("T1", "Today 09.00", "Daily", false)))
+
+        registry.enqueueAccount(unknownQuota)
+        val uRun = registry.startNext()!!
+        registry.complete(uRun.id, uRun.runToken, listOf(Scheduled("T2", "Tomorrow 10.00", "Daily", false)))
+        val uPaused = registry.enqueueAccount(unknownQuota)!!
+        registry.pause(uPaused.id)
+
+        registry.enqueueAccount(account("deleted", "Terhapus"))
+        val dRun = registry.startNext()!!
+        registry.complete(dRun.id, dRun.runToken, listOf(Scheduled("Orphan", "Today 11.00", "Daily", false)))
+
+        // Prune strictly by account existence (allIds), NOT by quota availability.
+        val allIds = setOf(connected.id, unknownQuota.id)
+        registry.pruneOrphanAccounts(allIds)
+
+        assertTrue(registry.cacheFlow.value.containsKey("connected"))
+        assertTrue(registry.cacheFlow.value.containsKey("null-quota"))
+        assertFalse(registry.cacheFlow.value.containsKey("deleted"))
+        assertEquals(listOf("null-quota"), registry.queueFlow.value.map { it.accountId })
+
+        val diag = registry.diagnosticsSummary(allIds, nowMs = 10_000L)
+        assertEquals(2, registry.activeScheduledCount(allIds))
+        assertEquals(2, diag.scheduledActive)
+        assertEquals(1, diag.jobsPaused)
+    }
 }
