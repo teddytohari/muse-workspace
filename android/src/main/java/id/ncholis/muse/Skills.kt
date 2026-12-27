@@ -269,16 +269,63 @@ fun ColumnScope.Skills(prefs: SharedPreferences) {
     }
 }
 
-@Composable
-fun Shortcuts(entries: List<Entry>, draft: String, enabled: Boolean, insert: (String) -> Unit) {
-    if (entries.isEmpty()) return
+internal data class SlashState(val active: Boolean, val query: String, val matches: List<Entry>)
+
+/** Matches web/js/prompts.js: slash command triggers only when draft starts with `/` without newline. */
+internal fun filterSlashEntries(entries: List<Entry>, draft: String): SlashState {
+    val active = draft.startsWith("/") && !draft.contains('\n')
+    if (!active) return SlashState(active = false, query = "", matches = entries)
+    val query = draft.drop(1)
+    val matches = entries.filter { it.name.contains(query, ignoreCase = true) }
+    return SlashState(active = true, query = query, matches = matches)
+}
+
+/** Inserts a prompt or skill entry, replacing active slash text and enforcing maxLength safely. */
+internal fun applySlashEntry(entry: Entry, draft: String, maxLength: Int = Int.MAX_VALUE): Pair<String, Boolean> {
     val slash = draft.startsWith("/") && !draft.contains('\n')
-    val matches = if (slash) entries.filter { it.name.contains(draft.drop(1), true) } else entries
+    val inserted = entry.insert(if (slash) "" else draft)
+    if (inserted.length <= maxLength) return inserted to false
+    val clipped = inserted.take(maxLength).dropLastWhile { it.isHighSurrogate() }
+    return clipped to true
+}
+
+@Composable
+fun Shortcuts(
+    entries: List<Entry>,
+    draft: String,
+    enabled: Boolean,
+    insert: (String) -> Unit,
+    maxLength: Int = Int.MAX_VALUE,
+    onTruncated: () -> Unit = {},
+) {
+    if (entries.isEmpty()) return
+    val state = filterSlashEntries(entries, draft)
+    if (state.active && state.matches.isEmpty()) {
+        Text(
+            "Tidak ada prompt atau skill untuk \"/${state.query}\".",
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        return
+    }
     LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(matches, key = { it.id }) { entry ->
-            AssistChip({ insert(entry.insert(if (slash) "" else draft)) },
-                { Text((if (entry.skill) "Skill · " else "") + entry.name,
-                    Modifier.widthIn(max = 200.dp), maxLines = 1, overflow = TextOverflow.Ellipsis) }, enabled = enabled)
+        items(state.matches, key = { it.id }) { entry ->
+            val label = when {
+                state.active && entry.skill -> "Skill · /${entry.name}"
+                state.active -> "/${entry.name}"
+                entry.skill -> "Skill · ${entry.name}"
+                else -> entry.name
+            }
+            AssistChip({
+                val (next, truncated) = applySlashEntry(entry, draft, maxLength)
+                insert(next)
+                if (truncated) onTruncated()
+            }, {
+                Text(label, Modifier.widthIn(max = 200.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }, enabled = enabled)
         }
     }
 }

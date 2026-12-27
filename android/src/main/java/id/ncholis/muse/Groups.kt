@@ -1,10 +1,13 @@
 package id.ncholis.muse
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
@@ -15,6 +18,8 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,6 +29,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -95,7 +102,7 @@ fun ColumnScope.Groups(prefs: SharedPreferences, accounts: List<Account>, active
         BackHandler { open(null) }
         val leader = current.members.firstNotNullOfOrNull { id -> accounts.find { it.id == id } }
         key(current.id) {
-            if (leader != null) GroupChat(current, leader, accounts.filter { it.id in current.members }) { open(null) }
+            if (leader != null) GroupChat(prefs, current, leader, accounts.filter { it.id in current.members }) { open(null) }
             else {
                 TextButton({ open(null) }) { Text("Semua grup") }
                 Text("Masuk ke akun anggota dan perbarui kuota di tab Akun.", Modifier.padding(18.dp))
@@ -245,11 +252,31 @@ internal fun mergePeerLogs(logs: Collection<List<PeerMessage>>): List<PeerMessag
     }
 }
 
+internal fun clipboardPayload(text: String): String? = text.takeIf { it.isNotEmpty() }
+
+private fun copyMessageText(context: Context, text: String) {
+    val payload = clipboardPayload(text) ?: return
+    val ok = runCatching {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+            ?: error("Clipboard tidak tersedia")
+        clipboard.setPrimaryClip(ClipData.newPlainText("Pesan grup", payload))
+    }.isSuccess
+    Toast.makeText(context, if (ok) "Pesan disalin." else "Gagal menyalin pesan.", Toast.LENGTH_SHORT).show()
+}
+
 @Composable
-private fun ColumnScope.GroupChat(group: Group, leader: Account, members: List<Account>, close: () -> Unit) {
+private fun ColumnScope.GroupChat(
+    prefs: SharedPreferences,
+    group: Group,
+    leader: Account,
+    members: List<Account>,
+    close: () -> Unit,
+) {
     val context = LocalContext.current
     val host = context as MainActivity
     val scope = rememberCoroutineScope()
+    val entries = remember(group.id) { prefs.entries() }
+    val exportGroup = rememberGroupExport()
     val session = remember(leader.id) { Session(context, leader.id) {} }
     // Anggota lain butuh halaman sendiri agar tombol Muse-nya ikut tampil di kolom grup.
     // shortcut: hanya 10 halaman hidup agar HP tidak kehabisan memori; anggota ke-11 dan seterusnya tanpa tombol Muse.
@@ -267,6 +294,7 @@ private fun ColumnScope.GroupChat(group: Group, leader: Account, members: List<A
     var sending by remember { mutableStateOf(false) }
     var linking by remember { mutableStateOf(false) }
     var linkMenu by remember { mutableStateOf(false) }
+    var groupMenu by remember { mutableStateOf(false) }
     var confirmName by remember { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf("") }
     var draft by rememberSaveable(group.id) { mutableStateOf("") }
@@ -378,7 +406,18 @@ private fun ColumnScope.GroupChat(group: Group, leader: Account, members: List<A
         TextButton({ if (showMuse) shown = null else close() }) { Text(if (showMuse) "Kembali ke grup" else "Semua grup") }
         Text(group.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (!showMuse) TextButton({ shown = "" }) { Text("Tampilan Muse") }
+        if (!showMuse) {
+            TextButton({ shown = "" }) { Text("Tampilan Muse") }
+            Box {
+                IconButton({ groupMenu = true }) { Icon(Icons.Default.MoreVert, "Menu grup") }
+                DropdownMenu(groupMenu, { groupMenu = false }) {
+                    DropdownMenuItem({ Text("Ekspor obrolan") }, {
+                        groupMenu = false
+                        exportGroup(group.name, exportMessagesFromPeer(messages, leader.name))
+                    })
+                }
+            }
+        }
     }
     if (showMuse) Row(Modifier.padding(horizontal = 16.dp).horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -437,9 +476,14 @@ private fun ColumnScope.GroupChat(group: Group, leader: Account, members: List<A
                 Row(Modifier.animateItem().fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp,
                     if (m.mine) Alignment.End else Alignment.Start)) {
                     if (!m.mine) Face(faces[m.from], m.from, 32)
-                    ChatBubble(m.mine, m.from, m.text,
+                    ChatBubble(
+                        m.mine,
+                        m.from,
+                        m.text,
                         runCatching { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(millis(m.time))) }.getOrDefault(""),
-                        m.files) { name -> download(m, name) }
+                        m.files,
+                        onCopy = { copyMessageText(context, m.text) },
+                    ) { name -> download(m, name) }
                     if (m.mine) Face(avatars[leader.id] ?: faces[""], leader.name, 32)
                 }
             }
@@ -477,6 +521,14 @@ private fun ColumnScope.GroupChat(group: Group, leader: Account, members: List<A
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         uploads.forEach { file -> InputChip(true, { uploads = uploads - file }, { Text("${file.name} ✕") }) }
     }
+    Shortcuts(
+        entries = entries,
+        draft = draft,
+        enabled = !sending,
+        insert = { draft = it },
+        maxLength = 4000,
+        onTruncated = { problem = "Teks dipotong ke batas 4.000 karakter." },
+    )
     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton({ picker.launch(arrayOf("*/*")) }, enabled = !sending) { Text("Lampirkan") }
         OutlinedTextField(draft, { if (it.length <= 4000) draft = it }, Modifier.weight(1f), maxLines = 4,
@@ -521,8 +573,15 @@ private fun Face(photo: String?, name: String, size: Int) {
 }
 
 @Composable
-private fun ChatBubble(mine: Boolean, from: String, text: String, time: String,
-    files: List<PeerFile> = emptyList(), download: (String) -> Unit = {}) {
+private fun ChatBubble(
+    mine: Boolean,
+    from: String,
+    text: String,
+    time: String,
+    files: List<PeerFile> = emptyList(),
+    onCopy: (() -> Unit)? = null,
+    download: (String) -> Unit = {},
+) {
     Surface(Modifier.widthIn(max = 280.dp), shape = MaterialTheme.shapes.large,
         color = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -535,8 +594,27 @@ private fun ChatBubble(mine: Boolean, from: String, text: String, time: String,
                     contentScale = ContentScale.Fit)
                 TextButton({ download(file.name) }) { Text("Unduh ${file.name}") }
             }
-            Text(time, Modifier.align(Alignment.End), style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                Modifier.align(Alignment.End).padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (onCopy != null && text.isNotEmpty()) {
+                    Text(
+                        "Salin",
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCopy)
+                            .semantics { contentDescription = "Salin pesan" }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (time.isNotEmpty()) {
+                    Text(time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
     }
 }

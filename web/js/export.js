@@ -1,8 +1,12 @@
 // --- Ekspor ---
 
+function formatExportTime(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  return new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+}
 function saveMarkdown(title, messages) {
   const when = new Date();
-  const body = messages.map((m) => `**${m.name}**\n\n${m.text}`).join('\n\n---\n\n');
+  const body = messages.map((m) => `**${m.name}**${m.time ? ` · \`${m.time}\`` : ''}\n\n${m.text}`).join('\n\n---\n\n');
   const text = `# ${title}\n\nDiekspor dari muse-workspace pada ${when.toLocaleString('id-ID', { dateStyle: 'long', timeStyle: 'short' })}, ${messages.length} pesan.\n\n---\n\n${body}\n`;
   const day = `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, '0')}-${String(when.getDate()).padStart(2, '0')}`;
   const link = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/markdown' })), download: `${title.replace(/[\\/:*?"<>|]+/g, '-')} ${day}.md` });
@@ -18,7 +22,11 @@ async function exportAccount(a) {
 }
 async function exportGroup(g) {
   const { group: full } = await api('GET', `/groups/${g.id}`);
-  const messages = full.messages.filter((m) => m.status === 'done').map((m) => ({ name: m.summary ? `${m.name} (kesimpulan)` : m.name, text: m.text }));
+  const messages = full.messages.filter((m) => m.status === 'done').map((m) => ({
+    name: m.summary ? `${m.name} (kesimpulan)` : m.name,
+    text: m.text,
+    time: formatExportTime(m.created_at_ms),
+  }));
   if (!messages.length) return toast('Grup ini masih kosong.');
   saveMarkdown(g.name, messages);
 }

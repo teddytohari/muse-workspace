@@ -390,13 +390,19 @@ function renderPeerMessages() {
   const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const clock = (time) => (time ? new Date(time).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '');
   const own = () => (leader?.avatar ? avatar(leader) : peerChat.avatars[''] ? avatar({ ...leader, avatar: peerChat.avatars[''] }) : avatar(leader));
+  const copyText = async (text) => {
+    const ok = await navigator.clipboard?.writeText(text).then(() => true, () => false);
+    toast(ok ? 'Pesan disalin.' : 'Gagal menyalin pesan.');
+  };
   const bubble = (m) => h('div', { className: m.mine ? 'peer-row mine' : 'peer-row' },
     m.mine ? own() : peerFace(m.from),
     h('div', { className: m.mine ? 'peer-msg mine' : 'peer-msg' },
       m.mine ? null : h('b', { textContent: m.from }),
       m.text ? h('div', { className: 'peer-text', textContent: m.text }) : null,
       ...(m.files ?? []).map((file) => peerFile(m, file)),
-      h('time', { textContent: clock(m.time) })));
+      h('div', { className: 'peer-foot' },
+        m.text ? h('button', { type: 'button', className: 'peer-copy', ariaLabel: 'Salin pesan', textContent: 'Salin', onclick: () => copyText(m.text) }) : null,
+        h('time', { textContent: clock(m.time) }))));
   const rows = messages.map(bubble);
   if (peerChat.pending) rows.push(h('div', { className: 'peer-msg mine wait' }, h('div', { className: 'peer-text', textContent: peerChat.pending.text }),
     h('time', { textContent: 'Diteruskan Muse…' })));

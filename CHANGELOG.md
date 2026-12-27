@@ -4,6 +4,8 @@ Semua perubahan penting Muse Workspace dicatat di sini. Susunannya mengikuti [Ke
 
 ## Belum dirilis
 
+- Smart Group (Android & Windows): ekspor percakapan grup ke Markdown dengan urutan pesan, nama akun, lampiran, dan timestamp (UTC), serta tombol **Salin** per pesan tanpa mengganggu scroll atau seleksi teks.
+- Smart Group (Android): dukungan slash command `/` untuk memilih prompt dan skill tersimpan (dengan batas aman 4.000 karakter dan umpan balik saat tidak ada kecocokan).
 - Android: ekspor **Skill** sebagai `SKILL.md` dan **Prompt cepat** sebagai `<nama>.md` lewat penyimpanan sistem, plus berbagi lewat Share Sheet bawaan Android (`FileProvider`).
 - Windows: ekspor **Prompt cepat** tunggal ke berkas Markdown (`/api/prompts/{id}/markdown`) dengan format dan sanitasi nama berkas yang selaras dengan Android.
 
