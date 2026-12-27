@@ -9,8 +9,11 @@ function saveMarkdown(title, messages) {
   const body = messages.map((m) => `**${m.name}**${m.time ? ` · \`${m.time}\`` : ''}\n\n${m.text}`).join('\n\n---\n\n');
   const text = `# ${title}\n\nDiekspor dari muse-workspace pada ${when.toLocaleString('id-ID', { dateStyle: 'long', timeStyle: 'short' })}, ${messages.length} pesan.\n\n---\n\n${body}\n`;
   const day = `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, '0')}-${String(when.getDate()).padStart(2, '0')}`;
-  const link = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/markdown' })), download: `${title.replace(/[\\/:*?"<>|]+/g, '-')} ${day}.md` });
+  const fileName = `${title.replace(/[\\/:*?"<>|]+/g, '-')} ${day}.md`;
+  const blob = new Blob([text], { type: 'text/markdown' });
+  const link = h('a', { href: URL.createObjectURL(blob), download: fileName });
   link.click();
+  if (typeof downloads !== 'undefined') downloads.recordCompleted(fileName, blob.size);
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
   toast(`${messages.length} pesan diekspor.`);
 }

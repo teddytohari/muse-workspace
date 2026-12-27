@@ -66,23 +66,25 @@ const message = (e) => ERRORS[e.code] ?? detail(e.code) ?? `Terjadi kesalahan ($
 /** Penjelasan galat dari AI lain. */
 const detail = (code) => (code?.startsWith('agen: ') ? `Gagal: ${code.slice(6)}` : undefined);
 
-async function request(method, path, body) {
+async function request(method, path, body, signal) {
   let res;
   try {
     res = await fetch(`/api${path}`, {
       method,
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
-  } catch (_) {
-    throw Object.assign(new Error('putus'), { code: 'putus' });
+  } catch (e) {
+    const code = e?.name === 'AbortError' ? 'batal' : 'putus';
+    throw Object.assign(new Error(code), { code });
   }
   if (res.ok) return res;
   const code = (await res.json().catch(() => ({}))).error ?? (res.status >= 500 ? 'putus' : String(res.status));
   if (code === 'belum_terhubung') screen('kode');
   throw Object.assign(new Error(code), { code });
 }
-const api = async (method, path, body) => (await request(method, path, body)).json();
+const api = async (method, path, body, signal) => (await request(method, path, body, signal)).json();
 
 /** Membuat elemen. Teks selalu masuk sebagai teks, tidak pernah sebagai HTML. */
 function h(tag, props = {}, ...children) {

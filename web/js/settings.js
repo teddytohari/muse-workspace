@@ -325,12 +325,27 @@ $('backup').onclick = () => {
     body: [h('p', { textContent: 'Minimal 12 karakter. Kata sandi yang lupa tidak bisa dipulihkan.' }), ...pass.nodes, ...again.nodes],
     submit: async () => {
       if (pass.input.value !== again.input.value) fail('Kedua kata sandi tidak sama.');
-      const res = await request('POST', '/backup', { passphrase: pass.input.value });
-      const link = h('a', { href: URL.createObjectURL(await res.blob()), download: `muse-workspace-${new Date().toISOString().slice(0, 10)}.mwb` });
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-      const missing = Number(res.headers.get('x-sesi-gagal'));
-      toast(missing ? `Backup dibuat, tetapi sesi ${missing} akun tidak terbaca dan perlu login ulang nanti.` : 'Backup dibuat.');
+      const fileName = `muse-workspace-${new Date().toISOString().slice(0, 10)}.mwb`;
+      const dl = downloads.start(fileName, -1);
+      downloads.progress(dl.id, 0, -1);
+      try {
+        const res = await request('POST', '/backup', { passphrase: pass.input.value }, dl.signal);
+        const blob = await res.blob();
+        downloads.complete(dl.id, blob.size, fileName);
+        const link = h('a', { href: URL.createObjectURL(blob), download: fileName });
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        const missing = Number(res.headers.get('x-sesi-gagal'));
+        toast(missing ? `Backup dibuat, tetapi sesi ${missing} akun tidak terbaca dan perlu login ulang nanti.` : 'Backup dibuat.');
+      } catch (e) {
+        if (e?.code === 'batal') {
+          downloads.cancel(dl.id);
+          toast('Unduhan backup dibatalkan.');
+          return;
+        }
+        downloads.fail(dl.id, message(e));
+        throw e;
+      }
     },
   });
 };

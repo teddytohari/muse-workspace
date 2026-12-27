@@ -64,10 +64,15 @@ internal class PageMedia(private val session: Session) {
         }
     }
 
-    suspend fun copy(url: String, output: OutputStream): String {
+    suspend fun copy(
+        url: String,
+        output: OutputStream,
+        onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+    ): String {
         check(supported) { "Perbarui Android System WebView untuk menyimpan media dari halaman Muse." }
         val generation = session.generation
         suspend fun read(offset: Int): JSONObject {
+            currentCoroutineContext().ensureActive()
             check(session.samePage(generation) && MuseVpn.allowed())
             val token = UUID.randomUUID().toString()
             val result = CompletableDeferred<JSONObject>()
@@ -85,12 +90,15 @@ internal class PageMedia(private val session: Session) {
             val info = read(-1)
             val size = info.getInt("size")
             require(size in 0..mediaLimit) { "Ukuran media maksimal 128 MB." }
+            onProgress(0L, size.toLong())
             var offset = 0
             while (offset < size) {
+                currentCoroutineContext().ensureActive()
                 val data = Base64.decode(read(offset).getString("data"), Base64.DEFAULT)
                 check(data.isNotEmpty() && data.size <= size - offset)
                 withContext(Dispatchers.IO) { output.write(data) }
                 offset += data.size
+                onProgress(offset.toLong(), size.toLong())
             }
             return info.optString("mime")
         } finally {
@@ -99,14 +107,23 @@ internal class PageMedia(private val session: Session) {
     }
 }
 
-private suspend fun copyMediaUrl(url: URI, userAgent: String?, cookies: CookieManager, output: OutputStream): Pair<String?, String> {
+private suspend fun copyMediaUrl(
+    url: URI,
+    userAgent: String?,
+    cookies: CookieManager,
+    output: OutputStream,
+    onConnection: (HttpsURLConnection?) -> Unit = {},
+    onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+): Pair<String?, String> {
     val network = MuseVpn.downloadNetwork()
     return withContext(Dispatchers.IO) {
         var source = url
         repeat(6) {
+            ensureActive()
             check(MuseVpn.allowed())
             val address = source.toURL()
             val connection = (network?.openConnection(address) ?: address.openConnection()) as HttpsURLConnection
+            onConnection(connection)
             try {
                 connection.connectTimeout = 15000
                 connection.readTimeout = 20000
@@ -124,7 +141,9 @@ private suspend fun copyMediaUrl(url: URI, userAgent: String?, cookies: CookieMa
                         source = mediaUrl(source.resolve(location).toString()) ?: error("Tujuan unduhan tidak diizinkan.")
                     }
                     200 -> {
-                        var total = 0
+                        val expectedTotal = connection.contentLengthLong.takeIf { it in 0L..mediaLimit.toLong() } ?: -1L
+                        var total = 0L
+                        onProgress(0L, expectedTotal)
                         connection.inputStream.use { input ->
                             val buffer = ByteArray(32768)
                             while (true) {
@@ -135,13 +154,16 @@ private suspend fun copyMediaUrl(url: URI, userAgent: String?, cookies: CookieMa
                                 total += n
                                 require(total <= mediaLimit) { "Ukuran media maksimal 128 MB." }
                                 output.write(buffer, 0, n)
+                                onProgress(total, expectedTotal)
                             }
                         }
+                        onProgress(total, total)
                         return@withContext connection.getHeaderField("Content-Disposition") to connection.contentType.orEmpty()
                     }
                     else -> error("Muse gagal menyediakan berkas (HTTP $status). Coba unduh lagi.")
                 }
             } finally {
+                onConnection(null)
                 connection.disconnect()
             }
         }
@@ -149,70 +171,141 @@ private suspend fun copyMediaUrl(url: URI, userAgent: String?, cookies: CookieMa
     }
 }
 
+private data class PreparedDownload(val id: String, val file: File, val name: String, val mime: String, val size: Long)
+
 @Composable
-internal fun MediaDownloadPicker(session: Session): String? {
+internal fun MediaDownloadPicker(session: Session): DownloadRecord? {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val page = session.page
     val media = session.media
-    var status by remember(session) { mutableStateOf<String?>(null) }
-    var prepared by remember(session) { mutableStateOf<File?>(null) }
+    LaunchedEffect(context) { AppDownloads.init(context) }
+    val allDownloads by AppDownloads.registry.state.collectAsState()
+    var activeId by remember(session) { mutableStateOf<String?>(null) }
+    var prepared by remember(session) { mutableStateOf<PreparedDownload?>(null) }
+    var copying by remember(session) { mutableStateOf(false) }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val file = prepared ?: return@rememberLauncherForActivityResult
+        val pending = prepared ?: return@rememberLauncherForActivityResult
         val destination = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK && it.scheme == "content" }
-        if (destination != null) status = "Menyimpan unduhan…"
         scope.launch {
+            copying = true
             try {
-                if (destination != null) {
+                if (destination != null && !AppDownloads.registry.isCancelled(pending.id)) {
                     withContext(Dispatchers.IO) {
+                        val buffer = ByteArray(32768)
+                        var copied = 0L
                         checkNotNull(context.contentResolver.openOutputStream(destination, "w")).use { output ->
-                            file.inputStream().use { it.copyTo(output) }
+                            pending.file.inputStream().use { input ->
+                                while (true) {
+                                    ensureActive()
+                                    if (AppDownloads.registry.isCancelled(pending.id)) throw CancellationException("Dibatalkan.")
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    output.write(buffer, 0, n)
+                                    copied += n
+                                }
+                            }
                         }
                     }
-                    Toast.makeText(context, "Unduhan tersimpan.", Toast.LENGTH_SHORT).show()
+                    val completed = AppDownloads.registry.markCompleted(
+                        id = pending.id,
+                        fileName = pending.name,
+                        mime = pending.mime,
+                        bytes = pending.size,
+                        uri = destination.toString(),
+                    )
+                    if (completed) {
+                        Toast.makeText(context, "Unduhan tersimpan.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Unduhan dibatalkan.", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    AppDownloads.registry.cancel(pending.id)
                 }
             } catch (e: CancellationException) {
+                AppDownloads.registry.cancel(pending.id)
                 throw e
-            } catch (_: Exception) {
-                session.error = "Gagal menyimpan berkas. Coba pilih lokasi lain."
+            } catch (e: Exception) {
+                val msg = friendlyDownloadError(e)
+                AppDownloads.registry.markFailed(pending.id, msg)
+                session.error = msg
             } finally {
-                file.delete()
+                copying = false
+                AppDownloads.registry.releaseTempFile(pending.id)
+                runCatching { pending.file.delete() }
                 prepared = null
-                status = null
+                if (activeId == pending.id) activeId = null
             }
         }
     }
     DisposableEffect(session) {
         val listener = DownloadListener { url, userAgent, disposition, mime, length ->
-            if (status != null || !allowed(page.url, true)) return@DownloadListener
+            if (!allowed(page.url, true)) return@DownloadListener
+            val currentActive = activeId?.let { AppDownloads.registry.find(it) }
+            if (currentActive != null && currentActive.status.isActive) return@DownloadListener
             val address = mediaUrl(url)
             val local = localMedia(url)
+            val safeMime = mime.orEmpty().ifBlank { "application/octet-stream" }
+            val initialName = mediaName(if (local) "" else url, disposition, safeMime)
             if (!MuseVpn.allowed() || (address == null && !local) || length > mediaLimit || url.length > 512 * 1024) {
-                session.error = when {
+                val msg = when {
                     !MuseVpn.allowed() -> "Sambungkan VPN untuk mengunduh."
                     length > mediaLimit -> "Ukuran media maksimal 128 MB."
                     url.length > 512 * 1024 -> "Tautan media terlalu panjang untuk disimpan."
                     else -> "Alamat unduhan media tidak diizinkan."
                 }
+                val rejected = AppDownloads.registry.enqueue(fileName = initialName, mime = safeMime, totalBytes = length)
+                AppDownloads.registry.markFailed(rejected.id, msg)
+                session.error = msg
                 return@DownloadListener
             }
-            status = "Menyiapkan unduhan…"
+            val record = AppDownloads.registry.enqueue(fileName = initialName, mime = safeMime, totalBytes = length)
+            val dlId = record.id
+            activeId = dlId
             session.error = ""
-            scope.launch {
+            val job = scope.launch {
                 var file: File? = null
+                var handedOff = false
+                val startMs = System.currentTimeMillis()
+                var lastEmitMs = 0L
+                fun emitProgress(downloaded: Long, total: Long) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 200L || downloaded == 0L || (total >= 0L && downloaded >= total)) {
+                        lastEmitMs = now
+                        AppDownloads.registry.updateProgress(dlId, downloaded, total, now - startMs)
+                    }
+                }
                 try {
-                    val cached = File.createTempFile("muse-media-", ".tmp", context.cacheDir)
+                    val cached = withContext(Dispatchers.IO) { createOwnedTempFile(context.cacheDir, dlId) }
                     file = cached
+                    AppDownloads.registry.claimTempFile(dlId, cached)
+                    if (!AppDownloads.registry.markDownloading(dlId, length, initialName, safeMime)) {
+                        return@launch
+                    }
                     val (header, type) = cached.outputStream().use { output ->
-                        if (address == null) disposition to media.copy(url, output) else {
+                        if (address == null) {
+                            disposition to media.copy(url, output, onProgress = ::emitProgress)
+                        } else {
                             val cookies = if (profilesAvailable()) WebViewCompat.getProfile(page).cookieManager
                                 else CookieManager.getInstance()
-                            copyMediaUrl(address, userAgent, cookies, output)
+                            copyMediaUrl(
+                                url = address,
+                                userAgent = userAgent,
+                                cookies = cookies,
+                                output = output,
+                                onConnection = { AppDownloads.registry.attachConnection(dlId, it) },
+                                onProgress = ::emitProgress,
+                            )
                         }
                     }
+                    ensureActive()
+                    if (AppDownloads.registry.isCancelled(dlId)) return@launch
                     val content = type.substringBefore(';').ifBlank { mime.orEmpty() }.ifBlank { "application/octet-stream" }
                     val name = mediaName(if (local) "" else url, header ?: disposition, content)
-                    prepared = cached
+                    val actualSize = cached.length().coerceAtLeast(0L)
+                    AppDownloads.registry.updateProgress(dlId, actualSize, actualSize, System.currentTimeMillis() - startMs, name, content)
+                    prepared = PreparedDownload(dlId, cached, name, content, actualSize)
                     picker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         this.type = content
@@ -221,23 +314,24 @@ internal fun MediaDownloadPicker(session: Session): String? {
                         putExtra(DocumentsContract.EXTRA_INITIAL_URI,
                             DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"))
                     })
+                    handedOff = true
                     file = null
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: IllegalStateException) {
-                    session.error = e.message ?: "Gagal mengunduh media. Coba lagi."
-                } catch (e: IllegalArgumentException) {
-                    session.error = e.message ?: "Gagal mengunduh media. Coba lagi."
-                } catch (_: Exception) {
-                    session.error = "Gagal mengunduh media. Periksa koneksi dan ruang penyimpanan."
+                } catch (_: CancellationException) {
+                    AppDownloads.registry.cancel(dlId)
+                } catch (e: Exception) {
+                    val msg = friendlyDownloadError(e)
+                    AppDownloads.registry.markFailed(dlId, msg)
+                    session.error = msg
                 } finally {
-                    if (file != null) {
-                        file.delete()
-                        prepared = null
+                    if (!handedOff) {
+                        AppDownloads.registry.releaseTempFile(dlId)
+                        file?.let { runCatching { it.delete() } }
+                        if (prepared?.id == dlId) prepared = null
+                        if (activeId == dlId) activeId = null
                     }
-                    if (prepared == null) status = null
                 }
             }
+            AppDownloads.registry.attachJob(dlId, job)
         }
         page.setDownloadListener(listener)
         session.downloadLink = { url, userAgent ->
@@ -248,8 +342,16 @@ internal fun MediaDownloadPicker(session: Session): String? {
         }
         onDispose {
             session.downloadLink = null
-            prepared?.delete()
+            if (!copying) {
+                activeId?.let { AppDownloads.registry.cancel(it) }
+                prepared?.let { pending ->
+                    AppDownloads.registry.releaseTempFile(pending.id)
+                    runCatching { pending.file.delete() }
+                    prepared = null
+                }
+            }
         }
     }
-    return status
+    val current = activeId?.let { id -> allDownloads.find { it.id == id && it.status.isActive } }
+    return current
 }

@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(bars, bars)
         val prefs = getSharedPreferences("workspace", MODE_PRIVATE)
         prefs.cleanRemovedProfiles()
+        AppDownloads.init(applicationContext)
         MuseVpn.init(applicationContext, prefs)
         palette = prefs.getString("palette", "").orEmpty()
         darkMode = prefs.getBoolean("dark", true)
@@ -371,7 +372,7 @@ private fun ColumnScope.Room(id: String, prefs: SharedPreferences, chat: Account
         }
     }
     AttachmentPicker(session)
-    val downloadStatus = MediaDownloadPicker(session)
+    val activeDownload = MediaDownloadPicker(session)
     val export = rememberExport()
     BackHandler { if (!busy) close() }
     val colors = MaterialTheme.colorScheme
@@ -451,11 +452,37 @@ private fun ColumnScope.Room(id: String, prefs: SharedPreferences, chat: Account
             }
         }
     }
-    if (session.loading || busy || downloadStatus != null) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider()
-    if (downloadStatus != null) Text(downloadStatus,
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
-        color = colors.onSurfaceVariant, style = type.bodySmall)
+    val activePercent = activeDownload?.let { computeProgressPercent(it.bytesDownloaded, it.totalBytes) }
+    if (activeDownload != null && activePercent != null) {
+        LinearProgressIndicator(progress = { activePercent / 100f }, modifier = Modifier.fillMaxWidth())
+    } else if (session.loading || busy || activeDownload != null) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+    } else {
+        HorizontalDivider()
+    }
+    if (activeDownload != null) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    activeDownload.fileName,
+                    style = type.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${activeDownload.status.label} · ${downloadProgressLine(activeDownload)}",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = colors.onSurfaceVariant,
+                    style = type.labelSmall,
+                )
+            }
+            TextButton({ AppDownloads.registry.cancel(activeDownload.id) }) { Text("Batal") }
+        }
+    }
     if (!videoVpnNoticeDismissed && !session.loading && !session.needsLogin && !MuseVpn.active) {
         Surface(color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -71,3 +71,12 @@ dialog button { white-space: normal; }
   .page li > div { flex-basis: 100%; }
   dialog { padding: 18px; }
 }
+#downloads-list { display: grid; gap: 8px; margin-top: 8px; padding: 0; list-style: none; }
+.dl-item { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.dl-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dl-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-status { font-size: .78rem; color: var(--muted); }
+.dl-status.completed { color: var(--accent); }
+.dl-status.failed { color: var(--danger, #c62828); }
+.dl-item progress { width: 100%; height: 6px; }
+

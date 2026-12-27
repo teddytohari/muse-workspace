@@ -156,7 +156,8 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
             }
             Section("Notifikasi", 3) { AlertsSetting(prefs) }
             Section("Cadangan", 4) { Backup(prefs, refreshed) }
-            Section("Muse Workspace untuk Android", 5) {
+            Section("Unduhan", 5) { DownloadsSection() }
+            Section("Muse Workspace untuk Android", 6) {
                 UpdateSettings()
                 Text("Sesi akun disimpan di HP ini. Untuk keluar, buka menu akun di halaman Muse.", style = t.bodyMedium)
             }

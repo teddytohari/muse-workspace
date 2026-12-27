@@ -312,9 +312,22 @@ function peerFile(m, file) {
     onclick: guard(async () => {
       const leader = chatLeader(group());
       save.disabled = true;
+      const dl = downloads.start(file.name, -1);
+      downloads.progress(dl.id, 0, -1);
       try {
-        const got = await api('POST', `/accounts/${leader.id}/network/file`, { contact: m.contact, message: m.id, name: file.name });
+        const got = await api('POST', `/accounts/${leader.id}/network/file`, { contact: m.contact, message: m.id, name: file.name }, dl.signal);
+        const b64 = String(got.data || '').split(',')[1] || '';
+        const approxBytes = Math.floor((b64.replace(/=+$/, '').length * 3) / 4);
+        downloads.complete(dl.id, approxBytes, got.name || file.name);
         h('a', { href: got.data, download: got.name }).click();
+      } catch (e) {
+        if (e?.code === 'batal') {
+          downloads.cancel(dl.id);
+          toast('Unduhan dibatalkan.');
+          return;
+        }
+        downloads.fail(dl.id, message(e));
+        throw e;
       } finally {
         save.disabled = false;
       }
