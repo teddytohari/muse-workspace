@@ -22,11 +22,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - name: Run CI checker unit tests
+        id: checker-tests
+        run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - name: Install Android SDK platform and build tools
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
+      - name: Install Android SDK platform, build tools, emulator, and system image
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
       - uses: gradle/actions/setup-gradle@v4
       - name: Build beta APK
         working-directory: android
@@ -34,17 +37,20 @@ jobs:
       - name: Run Android unit tests
         working-directory: android
         run: ./gradlew --no-daemon testBetaUnitTest
-      - name: Verify KVM hardware acceleration
+      - name: Enable KVM group permissions
         run: |
-          if [ ! -e /dev/kvm ]; then
-            echo "ERROR: /dev/kvm is unavailable on this runner; Android x86_64 emulator cannot use hardware acceleration."
-            exit 1
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
           fi
-          ls -l /dev/kvm
-          echo "=== Emulator acceleration capability ==="
-          emulator -accel-check
-      - name: Run WebView profile instrumentation tests
+      - name: Verify KVM hardware acceleration
+        id: kvm-check
+        run: python3 .github/scripts/check_kvm.py
+      - name: Run WebView profile and account removal instrumentation tests
         id: webview-emulator
+        # continue-on-error allows diagnostics, XML verification, and artifact upload to run;
+        # the final gate step fails the job whenever this step or verification is not "success".
         continue-on-error: true
         timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
@@ -64,11 +70,17 @@ jobs:
             adb devices -l
             adb shell getprop ro.build.version.sdk
             adb shell getprop sys.boot_completed
+            echo "=== WebView provider ==="
+            adb shell dumpsys webviewupdate | head -n 30 || true
             adb shell settings put global window_animation_scale 0
             adb shell settings put global transition_animation_scale 0
             adb shell settings put global animator_duration_scale 0
             echo "=== Run instrumentation tests ==="
-            ./gradlew --no-daemon connectedBetaAndroidTest --stacktrace
+            # Opt in to the destructive default-account removal test ONLY on this workflow's
+            # ephemeral emulator (-no-snapshot). Never enable this flag on persistent/user devices.
+            ./gradlew --no-daemon connectedBetaAndroidTest \
+              -Pandroid.testInstrumentationRunnerArguments.allowDestructiveDefaultProfileTests=true \
+              --stacktrace
             echo "=== Test result files while emulator is alive ==="
             find build/outputs/androidTest-results build/reports/androidTests -type f 2>/dev/null | sort || true
             echo "=== Emulator logcat tail ==="
@@ -92,52 +104,10 @@ jobs:
           timeout 10s adb shell getprop sys.boot_completed || true
           echo "=== Recent logcat ==="
           timeout 15s adb logcat -d -t 500 2>&1 | tail -n 120 || true
-      - name: Verify both cookie isolation tests executed
+      - name: Verify all seven required instrumentation tests executed
+        id: verify-instrumentation
         if: always()
-        working-directory: android
-        run: |
-          python3 - <<'PY'
-          import glob
-          import sys
-          import xml.etree.ElementTree as ET
-
-          paths = glob.glob("build/outputs/androidTest-results/connected/**/*.xml", recursive=True)
-          if not paths:
-              print("ERROR: No connected Android test XML reports were produced.")
-              sys.exit(1)
-
-          total = failures = errors = skipped = 0
-          names = []
-          for path in paths:
-              root = ET.parse(path).getroot()
-              suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
-              for suite in suites:
-                  total += int(suite.attrib.get("tests", 0))
-                  failures += int(suite.attrib.get("failures", 0))
-                  errors += int(suite.attrib.get("errors", 0))
-                  skipped += int(suite.attrib.get("skipped", 0))
-                  for case in suite.iter("testcase"):
-                      names.append(case.attrib.get("classname", "") + "." + case.attrib.get("name", ""))
-
-          print("Instrumentation tests:", total)
-          print("Failures:", failures, "Errors:", errors, "Skipped:", skipped)
-          for name in names:
-              print("TEST:", name)
-
-          required = (
-              "clearingDefaultProfileDoesNotClearNamedProfileCookies",
-              "namedProfilesKeepIndependentCookieStores",
-              "destroyingAndRecreatingWebViewKeepsNamedProfileData",
-              "deletingProfileAfterWebViewDestroyAllowsFreshProfile",
-          )
-          missing = [name for name in required if not any(name in item for item in names)]
-          if missing:
-              print("ERROR: Required tests missing:", ", ".join(missing))
-              sys.exit(1)
-          if total < 4 or failures or errors or skipped:
-              print("ERROR: Both isolation tests must execute and pass without skips.")
-              sys.exit(1)
-          PY
+        run: python3 .github/scripts/check_instrumentation.py --results-dir android/build/outputs/androidTest-results/connected
       - name: Upload Android test reports and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -151,9 +121,23 @@ jobs:
       - name: Require emulator and instrumentation success
         if: always()
         env:
+          CHECKER_TESTS_OUTCOME: ${{ steps.checker-tests.outcome }}
+          KVM_CHECK_OUTCOME: ${{ steps.kvm-check.outcome }}
           EMULATOR_OUTCOME: ${{ steps.webview-emulator.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify-instrumentation.outcome }}
         run: |
-          if [ "$EMULATOR_OUTCOME" != "success" ]; then
-            echo "ERROR: Emulator/instrumentation step did not succeed: $EMULATOR_OUTCOME"
-            exit 1
-          fi
+          failed=0
+          for pair in \
+            "checker-tests:$CHECKER_TESTS_OUTCOME" \
+            "kvm-check:$KVM_CHECK_OUTCOME" \
+            "webview-emulator:$EMULATOR_OUTCOME" \
+            "verify-instrumentation:$VERIFY_OUTCOME"; do
+            name="${pair%%:*}"
+            outcome="${pair#*:}"
+            echo "GATE $name=$outcome"
+            if [ "$outcome" != "success" ]; then
+              echo "ERROR: Required step '$name' did not succeed: $outcome"
+              failed=1
+            fi
+          done
+          exit "$failed"

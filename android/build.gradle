@@ -23,6 +23,7 @@ android {
             matchingFallbacks = ['release']
         }
     }
+    testBuildType 'beta'
     buildFeatures { compose true }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
