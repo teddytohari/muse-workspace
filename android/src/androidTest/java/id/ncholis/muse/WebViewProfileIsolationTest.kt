@@ -346,7 +346,9 @@ class WebViewProfileIsolationTest {
                 )
             }
 
-            // Part B: re-running cleanRemovedProfiles() keeps retained profiles queued, while deleting unused profiles.
+            // Part B: re-running cleanRemovedProfiles() keeps retained profiles queued,
+            // prunes already-absent IDs, and keeps queue state consistent for loaded profiles.
+            val staleProfile = "muse-defer-stale-" + UUID.randomUUID()
             instrumentation.runOnMainSync {
                 prefs.cleanRemovedProfiles()
                 assertTrue(
@@ -364,27 +366,62 @@ class WebViewProfileIsolationTest {
                 unused.cookieManager.setCookie(url, "$cookieName=unused; Path=/; Secure")
                 unused.cookieManager.flush()
                 assertTrue(unusedProfile in store.allProfileNames)
+                assertFalse(staleProfile in store.allProfileNames)
 
-                val queued = prefs.getStringSet("removed-profiles", emptySet()).orEmpty() + unusedProfile
+                val queued = prefs.getStringSet("removed-profiles", emptySet()).orEmpty() +
+                    unusedProfile + staleProfile
                 prefs.edit().putStringSet("removed-profiles", queued).apply()
                 prefs.cleanRemovedProfiles()
 
-                assertFalse(
-                    "Unused profile should be deleted by cleanRemovedProfiles()",
-                    unusedProfile in store.allProfileNames
-                )
-                assertNull(
-                    "Deleted unused profile must not be returned by getProfile()",
-                    store.getProfile(unusedProfile)
-                )
                 val afterPending = prefs.getStringSet("removed-profiles", emptySet()).orEmpty()
                 assertFalse(
-                    "Successfully deleted unused profile must be removed from 'removed-profiles'",
-                    unusedProfile in afterPending
+                    "Absent profile ID must be pruned from 'removed-profiles' by cleanRemovedProfiles()",
+                    staleProfile in afterPending
                 )
                 assertTrue(
                     "Still-retained profile must remain in 'removed-profiles' after partial cleanup",
                     targetProfile in afterPending
+                )
+
+                val unusedStillExists = unusedProfile in store.allProfileNames
+                val unusedStillQueued = unusedProfile in afterPending
+                assertEquals(
+                    "Queue entry for unusedProfile must match whether ProfileStore still retains it " +
+                        "(stillExists=$unusedStillExists, stillQueued=$unusedStillQueued)",
+                    unusedStillExists,
+                    unusedStillQueued
+                )
+                if (!unusedStillExists) {
+                    assertNull(
+                        "Deleted unused profile must not be returned by getProfile()",
+                        store.getProfile(unusedProfile)
+                    )
+                }
+            }
+            val unusedRetained = run {
+                var exists = false
+                instrumentation.runOnMainSync {
+                    exists = unusedProfile in ProfileStore.getInstance().allProfileNames
+                }
+                exists
+            }
+            if (unusedRetained) {
+                // WebView 124 retains even getOrCreateProfile()-loaded profiles for the process lifetime;
+                // verify its cookie marker was cleared rather than claiming deletion succeeded.
+                val unusedCookieDeadline = System.currentTimeMillis() + 10_000L
+                var unusedCookieCleared = false
+                while (System.currentTimeMillis() < unusedCookieDeadline) {
+                    instrumentation.runOnMainSync {
+                        val profile = ProfileStore.getInstance().getProfile(unusedProfile)
+                        unusedCookieCleared = profile != null &&
+                            !profile.cookieManager.getCookie(url).orEmpty().contains("$cookieName=")
+                    }
+                    if (unusedCookieCleared) break
+                    Thread.sleep(100)
+                }
+                assertTrue(
+                    "Retained unusedProfile must have its cookie marker cleared while queued for restart",
+                    unusedCookieCleared
                 )
             }
         } finally {
