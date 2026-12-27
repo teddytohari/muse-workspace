@@ -219,6 +219,7 @@ private fun ColumnScope.Workspace(prefs: SharedPreferences, dark: Boolean, resum
                     stopLoading()
                     (parent as? android.view.ViewGroup)?.removeView(this)
                     destroy()
+                    SessionTracker.unregister(chat.session.trackerId)
                 }
             }
         }

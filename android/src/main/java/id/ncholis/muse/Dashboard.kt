@@ -157,7 +157,8 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
             Section("Notifikasi", 3) { AlertsSetting(prefs) }
             Section("Cadangan", 4) { Backup(prefs, refreshed) }
             Section("Unduhan", 5) { DownloadsSection() }
-            Section("Muse Workspace untuk Android", 6) {
+            Section("Diagnostik", 6) { DiagnosticsSection(prefs) }
+            Section("Muse Workspace untuk Android", 7) {
                 UpdateSettings()
                 Text("Sesi akun disimpan di HP ini. Untuk keluar, buka menu akun di halaman Muse.", style = t.bodyMedium)
             }
@@ -362,7 +363,7 @@ private fun RefreshAccount(id: String, prefs: SharedPreferences, done: (Boolean)
             done(ok)
         }
     }
-    AndroidView({ session.page }, Modifier.size(1.dp), onRelease = { it.stopLoading(); it.destroy() },
+    AndroidView({ session.page }, Modifier.size(1.dp), onRelease = { it.stopLoading(); it.destroy(); SessionTracker.unregister(session.trackerId) },
         update = { it.visibility = android.view.View.INVISIBLE })
     LaunchedEffect(session) { session.observe(onlyQuota = true) }
     LaunchedEffect(session) { delay(30000); prefs.recordQuota(id, "Kuota belum terbaca"); done(false) }

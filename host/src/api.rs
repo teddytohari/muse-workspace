@@ -340,6 +340,7 @@ pub fn router<E: Engine>(app: Arc<App<E>>) -> Router {
         .route("/accounts/{id}/actions/click", post(click_action))
         .route("/network/peers", get(peer_list))
         .route("/glance", get(glance))
+        .route("/diagnostics", get(diagnostics))
         .route("/accounts/{id}/refresh", post(refresh))
         .route("/accounts/{id}/new-chat", post(new_chat))
         .route("/accounts/{id}/main-chat", post(main_chat))
@@ -911,6 +912,45 @@ async fn pip<E: Engine>(State(app): Shared<E>, Path(id): Path<String>) -> Outcom
 
 async fn glance<E: Engine>(State(app): Shared<E>) -> Json<Value> {
     Json(Value::Object(app.engine.glance().await.into_iter().collect()))
+}
+
+async fn diagnostics<E: Engine>(State(app): Shared<E>) -> Json<Value> {
+    let data = app.data.lock().unwrap();
+    let logged_in = data.accounts.iter().filter(|a| a.logged_in == Some(true)).count();
+    let needs_login = data.accounts.iter().filter(|a| a.logged_in == Some(false)).count();
+    let unknown = data.accounts.len().saturating_sub(logged_in + needs_login);
+    let kind = match data.network.kind {
+        NetworkKind::Proxy => "proxy",
+        NetworkKind::WireGuard => "wireguard",
+    };
+    Json(json!({
+        "timestamp_ms": now_ms(),
+        "app_version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "accounts": {
+            "total": data.accounts.len(),
+            "logged_in": logged_in,
+            "needs_login": needs_login,
+            "unknown": unknown,
+            "groups": data.groups.len(),
+            "skills": data.skills.len(),
+            "prompts": data.prompts.len(),
+            "devices": data.devices.len(),
+        },
+        "network": {
+            "vpn_enabled": data.network.enabled,
+            "kind": kind,
+            "configured": !data.network.sealed_config.is_empty(),
+            "installed": app.engine.vpn_installed(),
+            "country_set": !data.network.country.trim().is_empty(),
+            "account_vpn_overrides": data.account_networks.len(),
+        },
+        "runtime": {
+            "ram_available": false,
+            "webview_count_available": false,
+        }
+    }))
 }
 
 async fn refresh<E: Engine>(State(app): Shared<E>, Path(id): Path<String>) -> Outcome<Json<Account>> {

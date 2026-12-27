@@ -20,7 +20,7 @@ data class Scheduled(val title: String, val next: String, val repeat: String, va
 fun SessionPage(session: Session, desktop: Boolean = false, visible: Boolean = false) {
     val size = if (desktop) Modifier.requiredSize(1360.dp, 880.dp) else Modifier.fillMaxSize()
     AndroidView({ session.page }, size,
-        onRelease = { it.stopLoading(); it.destroy() }, update = {
+        onRelease = { it.stopLoading(); it.destroy(); SessionTracker.unregister(session.trackerId) }, update = {
             it.visibility = if (visible) View.VISIBLE else View.INVISIBLE
             if (!visible) it.clearFocus()
         })

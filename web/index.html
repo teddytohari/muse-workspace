@@ -256,6 +256,15 @@
         <ul id="downloads-list"></ul>
       </section>
       <section class="setting">
+        <h3>Diagnostik</h3>
+        <p id="diagnostics-summary" role="status">Ketuk Muat ulang untuk mengambil ringkasan kesehatan lokal. Tidak dikirim ke server mana pun.</p>
+        <div class="row">
+          <button type="button" id="diagnostics-refresh">Muat ulang</button>
+          <button type="button" id="diagnostics-copy" disabled>Salin laporan</button>
+        </div>
+        <div id="diagnostics-body"></div>
+      </section>
+      <section class="setting">
         <h3>Versi aplikasi</h3>
         <p id="version"></p>
         <a class="button" id="version-link" href="https://github.com/ncholis/muse-workspace/releases/latest" target="_blank" rel="noopener noreferrer" hidden>Unduh update</a>

@@ -65,6 +65,8 @@ class Session(private val context: Context, private val profile: String, val sav
     private var loaded = false
     var downloadLink: ((String, String) -> Boolean)? = null
 
+    internal var trackerId: Long = 0L
+        private set
     // Satu per WebView: listener yang sama tidak boleh didaftarkan dua kali.
     internal val media by lazy { PageMedia(this) }
     val page = WebView(context).apply {
@@ -128,6 +130,10 @@ class Session(private val context: Context, private val profile: String, val sav
                 error = "Akses Muse dijeda. Periksa VPN."
             }
         }
+    }
+
+    init {
+        trackerId = SessionTracker.register()
     }
 
     // Periksa lagi di dokumen tujuan jika navigasi terjadi saat perintah mengantre.

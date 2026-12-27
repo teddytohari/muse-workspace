@@ -232,6 +232,14 @@ const downloads = (() => {
       save();
       render();
     },
+    summary() {
+      return {
+        active: items.filter((r) => !isTerminal(r.status)).length,
+        completed: items.filter((r) => r.status === 'completed').length,
+        failed: items.filter((r) => r.status === 'failed').length,
+        cancelled: items.filter((r) => r.status === 'cancelled').length,
+      };
+    },
     render,
   };
   items = load();

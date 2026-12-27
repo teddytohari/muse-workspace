@@ -1344,3 +1344,21 @@ async fn skill_and_prompt_markdown_export_work_and_match_contract() {
     assert_eq!(c.get("/api/skills/tidak-ada/markdown").await.status, StatusCode::NOT_FOUND);
     assert_eq!(c.get("/api/prompts/tidak-ada/markdown").await.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn diagnostics_endpoint_omits_secrets_and_reports_counts() {
+    let c = Client::new().await;
+    let _id = c.add("AkunRahasiaAlias").await;
+    let res = c.get("/api/diagnostics").await;
+    assert_eq!(res.status, StatusCode::OK);
+    let body = String::from_utf8(res.bytes.clone()).unwrap();
+    let json = res.json();
+    assert_eq!(json["app_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(json["accounts"]["total"], 1);
+    assert_eq!(json["runtime"]["ram_available"], false);
+    assert_eq!(json["runtime"]["webview_count_available"], false);
+    assert!(!body.contains("AkunRahasiaAlias"));
+    assert!(!body.contains("rahasia-muse"));
+    assert!(!body.contains("sealed_config"));
+    assert!(!body.contains("cookie"));
+}
