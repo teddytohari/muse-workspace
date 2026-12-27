@@ -56,6 +56,44 @@ pub fn to_markdown(skill: &Skill) -> String {
     )
 }
 
+/// Menyiapkan isi Markdown prompt tunggal tanpa mengubah isi teks aslinya.
+pub fn prompt_markdown(prompt: &crate::model::Prompt) -> String {
+    let body = prompt.text.trim_start_matches('\u{feff}');
+    if body.ends_with('\n') {
+        body.to_string()
+    } else {
+        format!("{body}\n")
+    }
+}
+
+/// Membersihkan judul menjadi nama berkas `.md` yang aman lintas OS (selaras dengan Android `Library.kt`).
+pub fn safe_export_filename(title: &str, fallback: &str) -> String {
+    let mut cleaned = String::new();
+    let mut prev_dash = false;
+    for ch in title.chars() {
+        let bad = ch.is_control() || matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+        if bad {
+            if !prev_dash {
+                cleaned.push('-');
+                prev_dash = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_dash = false;
+        }
+    }
+    let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = normalized.trim_matches(|c: char| c == ' ' || c == '.' || c == '-');
+    let shortened: String = trimmed.chars().take(80).collect();
+    let base = shortened.trim_end_matches(|c: char| c == ' ' || c == '.' || c == '-');
+    let chosen = if base.is_empty() { fallback } else { base };
+    if chosen.to_ascii_lowercase().ends_with(".md") {
+        chosen.to_string()
+    } else {
+        format!("{chosen}.md")
+    }
+}
+
 /// Menaruh isi skill di depan pesan.
 pub fn compose(skill: Option<&Skill>, message: &str) -> String {
     match skill {
@@ -151,5 +189,32 @@ mod tests {
     #[test]
     fn handoff_of_nothing_is_empty() {
         assert_eq!(handoff(&[]), "");
+    }
+
+    #[test]
+    fn prompt_markdown_normalizes_bom_and_trailing_newline() {
+        let p = crate::model::Prompt {
+            id: "p1".into(),
+            name: "Ringkas".into(),
+            text: "\u{feff}Ringkas menjadi tiga poin.".into(),
+        };
+        assert_eq!(prompt_markdown(&p), "Ringkas menjadi tiga poin.\n");
+
+        let with_nl =
+            crate::model::Prompt { id: "p2".into(), name: "Sudah".into(), text: "Baris 1\nBaris 2\n".into() };
+        assert_eq!(prompt_markdown(&with_nl), "Baris 1\nBaris 2\n");
+    }
+
+    #[test]
+    fn safe_export_filename_sanitizes_reserved_and_unicode() {
+        assert_eq!(safe_export_filename("../secret", "prompt"), "secret.md");
+        assert_eq!(safe_export_filename("a\\b/:*?\"<>|c", "prompt"), "a-b-c.md");
+        assert_eq!(safe_export_filename("halo\0\ndunia   ", "prompt"), "halo-dunia.md");
+        assert_eq!(safe_export_filename("   ...---  ", "prompt"), "prompt.md");
+        assert_eq!(safe_export_filename("Catatan.MD", "prompt"), "Catatan.MD");
+        let long = format!("{}😀", "a".repeat(90));
+        let out = safe_export_filename(&long, "prompt");
+        assert!(out.ends_with(".md"));
+        assert!(out.strip_suffix(".md").unwrap().chars().count() <= 80);
     }
 }

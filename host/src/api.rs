@@ -357,6 +357,7 @@ pub fn router<E: Engine>(app: Arc<App<E>>) -> Router {
         .route("/agents/{id}/test", post(test_agent))
         .route("/skills/scan", post(scan_skills))
         .route("/prompts/{id}", put(edit_prompt).delete(remove_prompt))
+        .route("/prompts/{id}/markdown", get(prompt_markdown))
         .route("/settings", patch(edit_settings))
         .route("/network", put(edit_network))
         .route("/network/test", post(test_network))
@@ -1660,6 +1661,51 @@ async fn skill_markdown<E: Engine>(State(app): Shared<E>, Path(id): Path<String>
         (header::CONTENT_DISPOSITION, "attachment; filename=\"SKILL.md\""),
     ];
     Ok((headers, skills::to_markdown(skill)).into_response())
+}
+
+fn attachment_disposition(filename: &str, fallback_base: &str) -> String {
+    let ascii: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                if matches!(c, '"' | '\\' | ';') {
+                    '_'
+                } else {
+                    c
+                }
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ascii = ascii.trim();
+    let fallback =
+        if ascii.is_empty() || ascii == ".md" { format!("{fallback_base}.md") } else { ascii.to_string() };
+    if filename == fallback && filename.is_ascii() {
+        return format!("attachment; filename=\"{fallback}\"");
+    }
+    let mut encoded = String::with_capacity(filename.len() * 3);
+    for byte in filename.bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+}
+
+async fn prompt_markdown<E: Engine>(State(app): Shared<E>, Path(id): Path<String>) -> Outcome<Response> {
+    let data = app.data.lock().unwrap();
+    let prompt = data.prompts.iter().find(|p| p.id == id).ok_or_else(Failure::not_found)?;
+    let filename = skills::safe_export_filename(&prompt.name, "prompt");
+    let disposition = attachment_disposition(&filename, "prompt");
+    let headers = [
+        (header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()),
+        (header::CONTENT_DISPOSITION, disposition),
+    ];
+    Ok((headers, skills::prompt_markdown(prompt)).into_response())
 }
 
 async fn remove_device<E: Engine>(State(app): Shared<E>, Path(id): Path<String>) -> Outcome {

@@ -4,6 +4,9 @@ Semua perubahan penting Muse Workspace dicatat di sini. Susunannya mengikuti [Ke
 
 ## Belum dirilis
 
+- Android: ekspor **Skill** sebagai `SKILL.md` dan **Prompt cepat** sebagai `<nama>.md` lewat penyimpanan sistem, plus berbagi lewat Share Sheet bawaan Android (`FileProvider`).
+- Windows: ekspor **Prompt cepat** tunggal ke berkas Markdown (`/api/prompts/{id}/markdown`) dengan format dan sanitasi nama berkas yang selaras dengan Android.
+
 ## Android 0.1.0-beta11 - 2026-12-23
 
 - Nama kontak di atas chat grup tidak lagi terpotong oleh tombol **Hubungkan** dan **Kontak**.

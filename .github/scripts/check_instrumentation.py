@@ -19,6 +19,7 @@ REQUIRED_TESTS: Tuple[str, ...] = (
     "id.ncholis.muse.AccountRemovalTest.removingNamedAccountClearsAccountStateAndUpdatesGroupsAndDrafts",
     "id.ncholis.muse.AccountRemovalTest.removingNamedAccountPreservesDefaultAndOtherNamedProfileCookies",
     "id.ncholis.muse.AccountRemovalTest.removingDefaultAccountClearsDefaultProfileCookiesWithoutClearingNamedProfile",
+    "id.ncholis.muse.LibraryShareExportTest.shareMarkdownWritesSafeFileProviderUriAndReadableContents",
 )
 
 

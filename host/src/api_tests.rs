@@ -1296,3 +1296,51 @@ async fn group_chat_handles_files_buttons_and_avatars() {
     assert!(c.app.engine.shown.lock().unwrap().contains(&"klik:Iya".to_string()));
     assert_eq!(c.app.account(&id).unwrap().avatar.as_deref(), Some("data:image/webp;base64,AAAA"));
 }
+
+#[tokio::test]
+async fn skill_and_prompt_markdown_export_work_and_match_contract() {
+    let c = Client::new().await;
+    let md = "---\nname: \"ringkas: cepat\"\ndescription: \"Baris satu\\nbaris dua\"\n---\n\nIsi skill.\n";
+    let skill = c.post("/api/skills", json!({ "markdown": md })).await.json();
+    let skill_id = skill["id"].as_str().unwrap();
+    let skill_res = c.get(&format!("/api/skills/{skill_id}/markdown")).await;
+    assert_eq!(skill_res.status, StatusCode::OK);
+    assert_eq!(
+        skill_res.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/markdown; charset=utf-8")
+    );
+    assert_eq!(
+        skill_res.headers.get(header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"SKILL.md\"")
+    );
+    assert_eq!(String::from_utf8(skill_res.bytes).unwrap(), md);
+
+    let prompt = c
+        .post("/api/prompts", json!({ "name": "Ringkas/Cepat: Uji?", "text": "\u{feff}Tiga poin." }))
+        .await
+        .json();
+    let prompt_id = prompt["id"].as_str().unwrap();
+    let prompt_res = c.get(&format!("/api/prompts/{prompt_id}/markdown")).await;
+    assert_eq!(prompt_res.status, StatusCode::OK);
+    assert_eq!(
+        prompt_res.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/markdown; charset=utf-8")
+    );
+    assert_eq!(
+        prompt_res.headers.get(header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"Ringkas-Cepat- Uji.md\"")
+    );
+    assert_eq!(String::from_utf8(prompt_res.bytes).unwrap(), "Tiga poin.\n");
+
+    let unicode =
+        c.post("/api/prompts", json!({ "name": "Café; \"Utama\"", "text": "Isi unicode.\n" })).await.json();
+    let unicode_id = unicode["id"].as_str().unwrap();
+    let unicode_res = c.get(&format!("/api/prompts/{unicode_id}/markdown")).await;
+    assert_eq!(unicode_res.status, StatusCode::OK);
+    let disp = unicode_res.headers.get(header::CONTENT_DISPOSITION).unwrap().to_str().unwrap();
+    assert!(disp.contains("filename*=UTF-8''"), "expected RFC 5987 filename* in {disp}");
+    assert_eq!(String::from_utf8(unicode_res.bytes).unwrap(), "Isi unicode.\n");
+
+    assert_eq!(c.get("/api/skills/tidak-ada/markdown").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(c.get("/api/prompts/tidak-ada/markdown").await.status, StatusCode::NOT_FOUND);
+}

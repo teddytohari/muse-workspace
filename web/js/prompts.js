@@ -11,12 +11,25 @@ const usePrompt = guard(async (p) => {
   $('keys').focus({ preventScroll: true });
 });
 
+function safePromptFilename(title) {
+  const cleaned = (title || '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .replace(/^[ .-]+|[ .-]+$/g, '')
+    .slice(0, 80)
+    .replace(/[\uD800-\uDBFF]$/, '')
+    .replace(/[ .-]+$/g, '');
+  const base = cleaned || 'prompt';
+  return /\.md$/i.test(base) ? base : `${base}.md`;
+}
+
 function renderPrompts() {
   const chips = (use) => state.prompts.map((p) => h('button', { type: 'button', textContent: p.name, title: p.text.slice(0, 200), onclick: () => use(p) }));
   $('prompts').replaceChildren(...chips(usePrompt));
   $('group-prompts').replaceChildren(...chips((p) => insert($('group-text'), p.text)));
   $('prompt-list').replaceChildren(...(state.prompts.length ? state.prompts.map((p) => h('li', {},
     h('div', {}, h('b', { textContent: p.name }), h('p', { textContent: p.text.length > 160 ? `${p.text.slice(0, 160)}…` : p.text })),
+    h('a', { className: 'button', href: `/api/prompts/${p.id}/markdown`, download: safePromptFilename(p.name), textContent: 'Ekspor' }),
     h('button', { textContent: 'Ubah', onclick: () => editPrompt(p) }),
     h('button', { className: 'danger', textContent: 'Hapus', onclick: () => removePrompt(p) })))
     : [h('li', { className: 'blank', textContent: 'Belum ada prompt. Prompt adalah pesan siap pakai yang muncul sebagai tombol di obrolan.' })]));

@@ -1,7 +1,13 @@
 package id.ncholis.muse
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -18,7 +24,53 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import java.io.File
 import kotlinx.coroutines.*
+
+private const val SHARE_STALE_MS = 60 * 60 * 1000L
+
+/** Writes a single Skill or Prompt Markdown file inside `cacheDir/shared/` and returns its FileProvider URI. */
+internal fun writeSharedMarkdown(context: Context, entry: Entry): Pair<String, Uri> {
+    val sharedDir = File(context.cacheDir, "shared").apply { mkdirs() }
+    val cutoff = System.currentTimeMillis() - SHARE_STALE_MS
+    sharedDir.listFiles()?.forEach { candidate ->
+        if (candidate.isFile && candidate.lastModified() < cutoff) {
+            runCatching { candidate.delete() }
+        }
+    }
+    val fileName = entry.exportFileName()
+    val target = File(sharedDir, fileName)
+    val canonicalDir = sharedDir.canonicalPath + File.separator
+    require(target.canonicalPath.startsWith(canonicalDir)) { "Nama berkas ekspor tidak valid." }
+    target.writeText(entry.toMarkdown(), Charsets.UTF_8)
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.share", target)
+    return fileName to uri
+}
+
+private suspend fun shareEntry(context: Context, entry: Entry): String? {
+    return try {
+        val (fileName, uri) = withContext(Dispatchers.IO) { writeSharedMarkdown(context, entry) }
+        val markdown = entry.toMarkdown()
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/markdown"
+            putExtra(Intent.EXTRA_SUBJECT, fileName)
+            putExtra(Intent.EXTRA_TEXT, markdown)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(fileName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val title = if (entry.skill) "Bagikan skill" else "Bagikan prompt"
+        context.startActivity(Intent.createChooser(send, title))
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: ActivityNotFoundException) {
+        "Tidak ada aplikasi untuk membagikan berkas."
+    } catch (_: Exception) {
+        "Gagal menyiapkan berkas untuk dibagikan."
+    }
+}
 
 @Composable
 fun ColumnScope.Skills(prefs: SharedPreferences) {
@@ -29,9 +81,43 @@ fun ColumnScope.Skills(prefs: SharedPreferences) {
     var premium by rememberSaveable { mutableStateOf(true) }
     var edit by remember { mutableStateOf<Entry?>(null) }
     var remove by remember { mutableStateOf<Entry?>(null) }
+    var pendingExport by remember { mutableStateOf<Entry?>(null) }
     var error by remember { mutableStateOf("") }
     var reading by remember { mutableStateOf(false) }
     var importSkill by rememberSaveable { mutableStateOf(false) }
+    val exportDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        val target = pendingExport
+        pendingExport = null
+        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            error = ""
+            val status = try {
+                withContext(Dispatchers.IO) {
+                    require(uri.scheme == "content") { "Pilih lokasi penyimpanan dari HP." }
+                    val output = requireNotNull(context.contentResolver.openOutputStream(uri, "wt"))
+                    output.bufferedWriter(Charsets.UTF_8).use { it.write(target.toMarkdown()) }
+                }
+                "${target.exportFileName()} tersimpan."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "Gagal mengekspor berkas. Coba lokasi lain."
+                null
+            }
+            if (status != null) Toast.makeText(context, status, Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun launchExport(entry: Entry) {
+        error = ""
+        pendingExport = entry
+        exportDoc.launch(entry.exportFileName())
+    }
+    fun launchShare(entry: Entry) {
+        error = ""
+        scope.launch {
+            shareEntry(context, entry)?.let { error = it }
+        }
+    }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val asSkill = importSkill
@@ -106,13 +192,31 @@ fun ColumnScope.Skills(prefs: SharedPreferences) {
                     Modifier.padding(vertical = 18.dp), style = type.bodyMedium)
             }
             items(selected, key = { it.id }) { entry ->
+                var menu by remember(entry.id) { mutableStateOf(false) }
                 Surface(Modifier.animateItem().fillMaxWidth(), shape = MaterialTheme.shapes.large) { Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).clickable { edit = entry }.padding(18.dp, 16.dp)) {
                         Text(entry.name, style = type.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(entry.description.ifBlank { entry.body }, style = type.bodySmall,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton({ remove = entry }) { Icon(Icons.Default.Delete, "Hapus " + entry.name) }
+                    Box {
+                        IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Menu " + entry.name) }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem({ Text("Ekspor (${entry.exportFileName()})") }, {
+                                menu = false
+                                launchExport(entry)
+                            })
+                            DropdownMenuItem({ Text("Bagikan") }, {
+                                menu = false
+                                launchShare(entry)
+                            })
+                            HorizontalDivider()
+                            DropdownMenuItem({ Text("Hapus", color = MaterialTheme.colorScheme.error) }, {
+                                menu = false
+                                remove = entry
+                            })
+                        }
+                    }
                 } }
             }
         }
@@ -128,6 +232,8 @@ fun ColumnScope.Skills(prefs: SharedPreferences) {
     edit?.let { initial ->
         var entry by remember(initial) { mutableStateOf(initial) }
         val duplicate = entries.any { it.id != entry.id && it.skill == entry.skill && it.name.equals(entry.name.trim(), true) }
+        val canSave = !duplicate && entry.name.isNotBlank() && entry.body.isNotBlank()
+        val existing = entries.any { it.id == initial.id }
         AlertDialog({ edit = null }, title = { Text(if (entry.skill) "Skill" else "Prompt cepat") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -138,6 +244,10 @@ fun ColumnScope.Skills(prefs: SharedPreferences) {
                         label = { Text("Deskripsi") }, maxLines = 3)
                     OutlinedTextField(entry.body, { entry = entry.copy(body = it) },
                         label = { Text(if (entry.skill) "Instruksi" else "Isi prompt") }, minLines = 4, maxLines = 9)
+                    if (existing && canSave) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton({ launchExport(entry.copy(name = entry.name.trim())) }) { Text("Ekspor") }
+                        TextButton({ launchShare(entry.copy(name = entry.name.trim())) }) { Text("Bagikan") }
+                    }
                     Text("Tersimpan di HP ini. Periksa isinya sebelum dipakai.", style = type.bodySmall)
                 }
             },
@@ -146,7 +256,7 @@ fun ColumnScope.Skills(prefs: SharedPreferences) {
                 prefs.saveEntry(entry.copy(name = entry.name.trim()))
                 entries = prefs.entries()
                 edit = null
-            }, enabled = !duplicate && entry.name.isNotBlank() && entry.body.isNotBlank()) { Text("Simpan") } })
+            }, enabled = canSave) { Text("Simpan") } })
     }
     remove?.let { entry ->
         AlertDialog({ remove = null }, title = { Text("Hapus " + entry.name + "?") },

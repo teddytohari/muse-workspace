@@ -104,7 +104,7 @@ jobs:
           timeout 10s adb shell getprop sys.boot_completed || true
           echo "=== Recent logcat ==="
           timeout 15s adb logcat -d -t 500 2>&1 | tail -n 120 || true
-      - name: Verify all seven required instrumentation tests executed
+      - name: Verify all eight required instrumentation tests executed
         id: verify-instrumentation
         if: always()
         run: python3 .github/scripts/check_instrumentation.py --results-dir android/build/outputs/androidTest-results/connected

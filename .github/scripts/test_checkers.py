@@ -164,18 +164,19 @@ class CheckInstrumentationTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertTrue(any("Failed to parse XML" in m for m in msgs))
 
-    def test_all_seven_required_tests_pass_single_file(self):
+    def test_all_eight_required_tests_pass_single_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             _write_xml(tmp, "flavors/beta/TEST-all.xml", _suite_xml(_required_cases()))
             ok, msgs = check_instrumentation.verify_instrumentation_reports(tmp)
             self.assertTrue(ok, msgs)
-            self.assertEqual(len(check_instrumentation.REQUIRED_TESTS), 7)
+            self.assertEqual(len(check_instrumentation.REQUIRED_TESTS), 8)
 
-    def test_all_seven_required_tests_pass_multiple_files(self):
+    def test_all_eight_required_tests_pass_multiple_files(self):
         cases = _required_cases()
         with tempfile.TemporaryDirectory() as tmp:
             _write_xml(tmp, "TEST-part1.xml", _suite_xml(cases[:4], suite_name="WebViewProfileIsolationTest"))
-            _write_xml(tmp, "TEST-part2.xml", _suite_xml(cases[4:], suite_name="AccountRemovalTest"))
+            _write_xml(tmp, "TEST-part2.xml", _suite_xml(cases[4:7], suite_name="AccountRemovalTest"))
+            _write_xml(tmp, "TEST-part3.xml", _suite_xml(cases[7:], suite_name="LibraryShareExportTest"))
             ok, msgs = check_instrumentation.verify_instrumentation_reports(tmp)
             self.assertTrue(ok, msgs)
 
@@ -254,27 +255,27 @@ class CheckInstrumentationTests(unittest.TestCase):
 
     def test_mismatched_suite_count_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
-            _write_xml(tmp, "TEST-mismatch.xml", _suite_xml(_required_cases(), tests=6))
+            _write_xml(tmp, "TEST-mismatch.xml", _suite_xml(_required_cases(), tests=7))
             ok, msgs = check_instrumentation.verify_instrumentation_reports(tmp)
             self.assertFalse(ok)
             self.assertTrue(any("does not match testcase count" in m for m in msgs))
 
-    def test_eight_testcases_fails(self):
+    def test_nine_testcases_fails(self):
         cases = _required_cases() + [("id.ncholis.muse.ExtraTest", "unexpectedExtraCase", "")]
         with tempfile.TemporaryDirectory() as tmp:
-            _write_xml(tmp, "TEST-eight.xml", _suite_xml(cases))
+            _write_xml(tmp, "TEST-nine.xml", _suite_xml(cases))
             ok, msgs = check_instrumentation.verify_instrumentation_reports(tmp)
             self.assertFalse(ok)
-            self.assertTrue(any("Expected exactly 7 executed tests, found 8." in m for m in msgs))
+            self.assertTrue(any("Expected exactly 8 executed tests, found 9." in m for m in msgs))
             self.assertTrue(any("Unexpected tests found" in m for m in msgs))
 
-    def test_six_testcases_fails(self):
-        cases = _required_cases()[:6]
+    def test_seven_testcases_fails(self):
+        cases = _required_cases()[:7]
         with tempfile.TemporaryDirectory() as tmp:
-            _write_xml(tmp, "TEST-six.xml", _suite_xml(cases))
+            _write_xml(tmp, "TEST-seven.xml", _suite_xml(cases))
             ok, msgs = check_instrumentation.verify_instrumentation_reports(tmp)
             self.assertFalse(ok)
-            self.assertTrue(any("Expected exactly 7 executed tests, found 6." in m for m in msgs))
+            self.assertTrue(any("Expected exactly 8 executed tests, found 7." in m for m in msgs))
             self.assertTrue(any("Required tests missing" in m for m in msgs))
 
 
