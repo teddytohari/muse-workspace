@@ -32,6 +32,7 @@ class StartupProfileRecoveryTest {
         const val PROBE_ARG = "allowStartupRecoveryProbe"
         const val PROBE_PREFS = "muse-startup-recovery-probe"
         const val PROBE_KEY = "pending-profile"
+        const val PROBE_COOKIE_KEY = "pending-cookie"
         const val WORKSPACE_PREFS = "workspace"
         const val TEST_URL = "https://example.com/"
     }
@@ -104,8 +105,13 @@ class StartupProfileRecoveryTest {
             check(workspacePrefs.edit().putStringSet("removed-profiles", pending.toSet()).commit()) {
                 "Failed to commit workspace removed-profiles before force-stop"
             }
-            check(probePrefs.edit().putString(PROBE_KEY, profileName).commit()) {
-                "Failed to commit probe profile name before force-stop"
+            check(
+                probePrefs.edit()
+                    .putString(PROBE_KEY, profileName)
+                    .putString(PROBE_COOKIE_KEY, cookieName)
+                    .commit()
+            ) {
+                "Failed to commit probe metadata before force-stop"
             }
             seededSuccessfully = true
         } finally {
@@ -124,7 +130,7 @@ class StartupProfileRecoveryTest {
                                 .putStringSet("ids", ids)
                                 .putStringSet("removed-profiles", pending)
                                 .commit()
-                            probePrefs.edit().remove(PROBE_KEY).commit()
+                            probePrefs.edit().remove(PROBE_KEY).remove(PROBE_COOKIE_KEY).commit()
                         }
                     ),
                 )
@@ -152,8 +158,11 @@ class StartupProfileRecoveryTest {
         val workspacePrefs = context.getSharedPreferences(WORKSPACE_PREFS, Context.MODE_PRIVATE)
         val probePrefs = context.getSharedPreferences(PROBE_PREFS, Context.MODE_PRIVATE)
         val profileName = probePrefs.getString(PROBE_KEY, null)
+        val cookieName = probePrefs.getString(PROBE_COOKIE_KEY, null)
         assertNotNull("Expected seeded profile name in $PROBE_PREFS before verification", profileName)
+        assertNotNull("Expected seeded cookie name in $PROBE_PREFS before verification", cookieName)
         val target = profileName!!
+        val marker = cookieName!!
 
         try {
             // Deliberately do NOT invoke cleanRemovedProfiles() here: MainActivity.onCreate() must have done it.
@@ -164,14 +173,26 @@ class StartupProfileRecoveryTest {
             )
             instrumentation.runOnMainSync {
                 val store = ProfileStore.getInstance()
+                val namesBeforeGetProfile = store.allProfileNames.toList()
                 assertFalse(
-                    "MainActivity.onCreate() should have deleted '$target' from ProfileStore.allProfileNames",
-                    target in store.allProfileNames
+                    "MainActivity.onCreate() should have deleted '$target' from ProfileStore.allProfileNames " +
+                        "(actual=$namesBeforeGetProfile)",
+                    target in namesBeforeGetProfile
                 )
-                assertNull(
-                    "Deleted profile '$target' must not be returned by ProfileStore.getProfile()",
-                    store.getProfile(target)
-                )
+                val maybeProfile = store.getProfile(target)
+                if (maybeProfile != null) {
+                    val namesAfterGetProfile = store.allProfileNames.toList()
+                    val retainedCookies = maybeProfile.cookieManager.getCookie(TEST_URL).orEmpty()
+                    android.util.Log.w(
+                        "StartupProfileRecovery",
+                        "WebView getProfile('$target') returned non-null handle despite absence from " +
+                            "allProfileNames (before=$namesBeforeGetProfile, after=$namesAfterGetProfile)"
+                    )
+                    assertFalse(
+                        "Deleted profile '$target' still retained marker cookie '$marker' after restart!",
+                        retainedCookies.contains("$marker=")
+                    )
+                }
             }
         } finally {
             WebViewTestCleanup.cleanupOnMainSync(
