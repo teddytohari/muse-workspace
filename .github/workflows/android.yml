@@ -78,9 +78,7 @@ jobs:
             echo "=== Run instrumentation tests ==="
             # Opt in to the destructive default-account removal test ONLY on this workflow's
             # ephemeral emulator (-no-snapshot). Never enable this flag on persistent/user devices.
-            ./gradlew --no-daemon connectedBetaAndroidTest \
-              -Pandroid.testInstrumentationRunnerArguments.allowDestructiveDefaultProfileTests=true \
-              --stacktrace
+            ./gradlew --no-daemon connectedBetaAndroidTest -Pandroid.testInstrumentationRunnerArguments.allowDestructiveDefaultProfileTests=true --stacktrace
             echo "=== Test result files while emulator is alive ==="
             find build/outputs/androidTest-results build/reports/androidTests -type f 2>/dev/null | sort || true
             echo "=== Emulator logcat tail ==="
