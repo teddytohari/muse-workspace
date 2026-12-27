@@ -159,15 +159,18 @@
 #stations[data-view-mode=list] .station-who { flex: 1; min-width: 0; }
 #stations[data-view-mode=list] .station-actions { flex: none; }
 #stations[data-view-mode=list] .station-actions button { min-height: 36px; }
+.station-open { appearance: none; width: 100%; min-width: 0; border: 0; border-radius: 10px; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.station-open:hover:not(:disabled) { background: transparent; color: inherit; }
+.station-open:active:not(:disabled) { scale: none; }
 #stations[data-view-mode=compact] { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 8px; }
-#stations[data-view-mode=compact] .station { flex-direction: row; align-items: center; border-radius: 14px; padding: 6px 10px; gap: 8px; }
+#stations[data-view-mode=compact] .station { flex-direction: row; align-items: center; min-height: 48px; border-radius: 14px; padding: 6px 10px; gap: 8px; overflow: hidden; }
 #stations[data-view-mode=compact] .room { flex: none; width: auto; min-height: 0; padding: 0; background: transparent; }
 #stations[data-view-mode=compact] .room > .net, #stations[data-view-mode=compact] .room > .bare, #stations[data-view-mode=compact] .bubble { display: none; }
 #stations[data-view-mode=compact] .station .face { padding: 2px; }
 #stations[data-view-mode=compact] .station .face .avatar { width: 34px; height: 34px; font-size: .85rem; outline: none; }
 #stations[data-view-mode=compact] .station .avatar i { width: 10px; height: 10px; border-width: 2px; bottom: -1px; right: -1px; }
 #stations[data-view-mode=compact] .station-info { flex: 1; display: flex; align-items: center; gap: 8px; padding: 0; min-width: 0; }
-#stations[data-view-mode=compact] .station-who { flex: 1; min-width: 0; }
+#stations[data-view-mode=compact] .station-who { flex: 1; min-width: 0; min-height: 40px; align-content: center; }
 #stations[data-view-mode=compact] .station h3, #stations[data-view-mode=compact] .station-left { font-size: .95rem; }
 #stations[data-view-mode=compact] .station-who .meta { display: none; }
 #stations[data-view-mode=compact] .station-state { font-size: .78rem; }

@@ -115,3 +115,33 @@ test('renderBoard rebuilds card when avatar changes to same-length PNG and reuse
   const updatedNode = elements.get('stations').children[0];
   assert.notEqual(updatedNode, firstNode, 'same-length avatar update must rebuild DOM node');
 });
+
+test('station exposes accessible full-width open button isolated from More menu button', () => {
+  const { ctx } = loadAccounts();
+  const opened = [];
+  const edited = [];
+  ctx.select = (id, flag) => opened.push([id, flag]);
+  ctx.go = (tab) => opened.push(['go', tab]);
+  ctx.editAccount = (a) => edited.push(a.id);
+  const acct = {
+    id: 'acc-42', alias: 'Produksi', pinned: false, logged_in: true, direct: false, tags: [],
+    quota: { plan_used_percent: 10, extra_used_percent: null, updated_at_ms: 1000 },
+  };
+  const card = vm.runInContext(`station(${JSON.stringify(acct)}, 0)`, ctx);
+  const room = card.children[0];
+  const info = card.children[1];
+  const moreBtn = room.children.find((c) => c?.tag === 'button' && String(c.ariaLabel || '').startsWith('Atur akun'));
+  const faceBtn = room.children.find((c) => c?.tag === 'button' && String(c.className || '').includes('face'));
+  const whoBtn = info.children.find((c) => c?.tag === 'button' && String(c.className || '').includes('station-open'));
+
+  assert.ok(moreBtn, 'More button must exist outside station-open');
+  assert.ok(faceBtn, 'Avatar face button must exist');
+  assert.ok(whoBtn, 'station-who must be a semantic clickable button');
+
+  moreBtn.onclick();
+  assert.deepEqual(edited, ['acc-42']);
+  assert.equal(opened.length, 0, 'More button must not open account chat');
+
+  whoBtn.onclick();
+  assert.deepEqual(opened, [['acc-42', false], ['go', 'chat']]);
+});
