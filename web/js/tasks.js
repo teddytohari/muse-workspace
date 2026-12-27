@@ -348,10 +348,18 @@ function renderTasks() {
 
   const accountSelect = $('task-filter-account');
   if (accountSelect) {
-    const options = [h('option', { value: 'all', textContent: 'Semua akun' }),
-      ...state.accounts.filter((a) => a.logged_in || a.tasks).map((a) => h('option', { value: a.id, textContent: a.alias }))];
-    accountSelect.replaceChildren(...options);
-    accountSelect.value = taskFilters.accountId;
+    const optionAccounts = state.accounts.filter((a) => a.logged_in || a.tasks);
+    const sig = JSON.stringify(optionAccounts.map((a) => [String(a.id), String(a.alias ?? '')]));
+    if (accountSelect.dataset.sig !== sig) {
+      const options = [h('option', { value: 'all', textContent: 'Semua akun' }),
+        ...optionAccounts.map((a) => h('option', { value: a.id, textContent: a.alias }))];
+      accountSelect.replaceChildren(...options);
+      accountSelect.dataset.sig = sig;
+    }
+    if (taskFilters.accountId !== 'all' && !optionAccounts.some((a) => a.id === taskFilters.accountId)) {
+      taskFilters.accountId = 'all';
+    }
+    if (accountSelect.value !== taskFilters.accountId) accountSelect.value = taskFilters.accountId;
   }
 
   const queueItems = taskQueue.getQueue();
