@@ -41,6 +41,8 @@ jobs:
             exit 1
           fi
           ls -l /dev/kvm
+          echo "=== Emulator acceleration capability ==="
+          emulator -accel-check
       - name: Run WebView profile instrumentation tests
         id: webview-emulator
         continue-on-error: true
@@ -52,7 +54,7 @@ jobs:
           arch: x86_64
           profile: pixel_2
           emulator-boot-timeout: 600
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          emulator-options: -accel on -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
           disable-animations: true
           disable-linux-hw-accel: false
           working-directory: android
