@@ -83,9 +83,9 @@ pub fn safe_export_filename(title: &str, fallback: &str) -> String {
         }
     }
     let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = normalized.trim_matches(|c: char| c == ' ' || c == '.' || c == '-');
+    let trimmed = normalized.trim_matches([' ', '.', '-']);
     let shortened: String = trimmed.chars().take(80).collect();
-    let base = shortened.trim_end_matches(|c: char| c == ' ' || c == '.' || c == '-');
+    let base = shortened.trim_end_matches([' ', '.', '-']);
     let chosen = if base.is_empty() { fallback } else { base };
     if chosen.to_ascii_lowercase().ends_with(".md") {
         chosen.to_string()
