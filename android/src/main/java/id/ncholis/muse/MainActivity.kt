@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("workspace", MODE_PRIVATE)
         prefs.cleanRemovedProfiles()
         AppDownloads.init(applicationContext)
+        AppTasks.init(applicationContext)
         MuseVpn.init(applicationContext, prefs)
         palette = prefs.getString("palette", "").orEmpty()
         darkMode = prefs.getBoolean("dark", true)

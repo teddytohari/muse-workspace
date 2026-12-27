@@ -15,7 +15,7 @@ function diagFormatTime(ms) {
   return new Date(ms).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
 }
 
-function buildWindowsDiagnosticCategories(data, dlSummary, online, jsHeap) {
+function buildWindowsDiagnosticCategories(data, dlSummary, online, jsHeap, taskSummary) {
   const appRows = [
     ['Versi aplikasi', data.app_version || 'tidak diketahui'],
     ['Platform', `${data.os || '?'} / ${data.arch || '?'}`],
@@ -52,6 +52,19 @@ function buildWindowsDiagnosticCategories(data, dlSummary, online, jsHeap) {
     ['Dibatalkan', String(dlSummary.cancelled)],
     ['File sementara lokal', 'Dikelola langsung oleh browser'],
   ];
+  const tHost = data.tasks || {};
+  const tSync = taskSummary || { active: 0, queued: 0, paused: 0, failed: 0 };
+  const tRows = [
+    ['Tugas terjadwal aktif', String(tHost.scheduled_active ?? 0)],
+    ['Tugas terjadwal dijeda', String(tHost.scheduled_paused ?? 0)],
+    ['Akun dengan cache tugas', String(tHost.accounts_with_tasks ?? 0)],
+    ['Akun tugas usang / belum dibaca', String(tHost.accounts_stale ?? 0)],
+    ['Sinkronisasi berjalan', String(tSync.active ?? 0)],
+    ['Sinkronisasi antre', String(tSync.queued ?? 0)],
+    ['Sinkronisasi dijeda', String(tSync.paused ?? 0)],
+    ['Sinkronisasi gagal (riwayat)', String(tSync.failed ?? 0)],
+    ['Privasi tugas', 'Judul tugas, prompt, dan pesan tidak disertakan'],
+  ];
   return [
     {
       title: 'Aplikasi & Host',
@@ -87,6 +100,13 @@ function buildWindowsDiagnosticCategories(data, dlSummary, online, jsHeap) {
       label: dlSummary.failed > 0 ? 'Perhatian' : 'Sehat',
       summary: `${dlSummary.active} aktif · ${dlSummary.completed} selesai · ${dlSummary.failed} gagal`,
       rows: dlRows,
+    },
+    {
+      title: 'Tugas & Penjadwal',
+      level: (tSync.failed ?? 0) > 0 ? 'warn' : 'ok',
+      label: (tSync.failed ?? 0) > 0 ? 'Perhatian' : 'Sehat',
+      summary: `${tHost.scheduled_active ?? 0} aktif · ${(tSync.queued ?? 0) + (tSync.active ?? 0)} antre · ${tSync.failed ?? 0} gagal`,
+      rows: tRows,
     },
   ];
 }
@@ -140,7 +160,13 @@ const diagnosticsUi = (() => {
     const jsHeap = mem && Number.isFinite(mem.usedJSHeapSize) && Number.isFinite(mem.jsHeapSizeLimit)
       ? { used: mem.usedJSHeapSize, limit: mem.jsHeapSizeLimit }
       : null;
-    const cats = buildWindowsDiagnosticCategories(data, downloadSummary(), navigator.onLine !== false, jsHeap);
+    const taskSummary = (() => {
+      try {
+        if (typeof tasksUi?.summary === 'function') return tasksUi.summary();
+      } catch (_) {}
+      return { active: 0, queued: 0, paused: 0, completed: 0, failed: 0, cancelled: 0 };
+    })();
+    const cats = buildWindowsDiagnosticCategories(data, downloadSummary(), navigator.onLine !== false, jsHeap, taskSummary);
     lastData = data;
     lastCategories = cats;
     const overall = cats.some((c) => c.level === 'warn') ? 'Perhatian' : 'Sehat';

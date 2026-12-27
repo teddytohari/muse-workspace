@@ -178,4 +178,27 @@ class DiagnosticsTest {
             root.deleteRecursively()
         }
     }
+
+    @Test fun tasksCategoryReportsCountsWithoutLeakingTitles() {
+        val snap = baseSnapshot().copy(
+            tasksScheduledActive = 3,
+            tasksScheduledPaused = 1,
+            tasksSyncActive = 1,
+            tasksSyncQueued = 2,
+            tasksSyncPaused = 0,
+            tasksSyncFailed = 1,
+        )
+        val cats = buildDiagnosticCategories(snap)
+        val taskCat = cats.first { it.id == "tasks" }
+        assertEquals(HealthLevel.WARN, taskCat.level)
+        assertTrue(taskCat.summary.contains("3 aktif"))
+        assertTrue(taskCat.summary.contains("3 antre"))
+        assertTrue(taskCat.summary.contains("1 gagal"))
+        val report = formatDiagnosticsReport(snap)
+        assertTrue(report.contains("Tugas terjadwal aktif: 3"))
+        assertTrue(report.contains("Tugas terjadwal dijeda: 1"))
+        assertTrue(report.contains("Sinkronisasi berjalan: 1"))
+        assertTrue(report.contains("Sinkronisasi antre: 2"))
+        assertTrue(report.contains("Sinkronisasi gagal (riwayat): 1"))
+    }
 }

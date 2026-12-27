@@ -144,7 +144,7 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
     } else if (tab == 3) {
         Skills(prefs)
     } else if (tab == 4) {
-        Tasks(connected, open)
+        Tasks(connected, open, prefs)
     } else if (tab == 5) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
             Text("Pengaturan", Modifier.padding(6.dp, 4.dp, 6.dp, 14.dp), style = t.headlineSmall)
@@ -327,6 +327,11 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
         val at by animateDpAsState(slot * tab, spring(.72f, Spring.StiffnessMediumLow), label = "Tab")
         // Penanda meluncur ke tab yang dibuka.
         Box(Modifier.offset { IntOffset(at.roundToPx(), 0) }.width(slot).height(56.dp).background(Color.White.copy(alpha = .12f), corners.medium))
+        val taskCache by AppTasks.registry.cacheFlow.collectAsState()
+        val activeTasks = remember(taskCache, connected) {
+            val valid = connected.map { it.id }.toSet()
+            taskCache.filterKeys { it in valid }.values.sumOf { c -> c.items.count { !it.paused } }
+        }
         Row {
             listOf("Akun", "Chat", "Grup", "Skills", "Tugas", "Setelan").forEachIndexed { i, title ->
                 val ink = if (i == tab) Color.White else shellInk
@@ -342,6 +347,8 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
                     BadgedBox(badge = {
                         if (i == 1 && unread.isNotEmpty()) Badge(containerColor = call, contentColor = onCall) {
                             Text(unread.size.toString(), Modifier.semantics { contentDescription = "${unread.size} akun belum dibaca" })
+                        } else if (i == 4 && activeTasks > 0) Badge(containerColor = call, contentColor = onCall) {
+                            Text(activeTasks.toString(), Modifier.semantics { contentDescription = "$activeTasks tugas terjadwal aktif" })
                         }
                     }) {
                         Icon(tabIcons[i], null, Modifier.size(23.dp), tint = if (i == tab) call else shellInk)

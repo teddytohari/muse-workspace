@@ -919,12 +919,36 @@ async fn diagnostics<E: Engine>(State(app): Shared<E>) -> Json<Value> {
     let logged_in = data.accounts.iter().filter(|a| a.logged_in == Some(true)).count();
     let needs_login = data.accounts.iter().filter(|a| a.logged_in == Some(false)).count();
     let unknown = data.accounts.len().saturating_sub(logged_in + needs_login);
+    let now = now_ms();
+    let scheduled_active: usize = data
+        .accounts
+        .iter()
+        .filter_map(|a| a.tasks.as_ref())
+        .flat_map(|t| &t.items)
+        .filter(|t| !t.paused)
+        .count();
+    let scheduled_paused: usize = data
+        .accounts
+        .iter()
+        .filter_map(|a| a.tasks.as_ref())
+        .flat_map(|t| &t.items)
+        .filter(|t| t.paused)
+        .count();
+    let accounts_with_tasks = data.accounts.iter().filter(|a| a.tasks.is_some()).count();
+    let accounts_stale = data
+        .accounts
+        .iter()
+        .filter(|a| {
+            a.logged_in == Some(true)
+                && a.tasks.as_ref().is_none_or(|t| now.saturating_sub(t.updated_at_ms) > 15 * 60 * 1000)
+        })
+        .count();
     let kind = match data.network.kind {
         NetworkKind::Proxy => "proxy",
         NetworkKind::WireGuard => "wireguard",
     };
     Json(json!({
-        "timestamp_ms": now_ms(),
+        "timestamp_ms": now,
         "app_version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -945,6 +969,12 @@ async fn diagnostics<E: Engine>(State(app): Shared<E>) -> Json<Value> {
             "installed": app.engine.vpn_installed(),
             "country_set": !data.network.country.trim().is_empty(),
             "account_vpn_overrides": data.account_networks.len(),
+        },
+        "tasks": {
+            "scheduled_active": scheduled_active,
+            "scheduled_paused": scheduled_paused,
+            "accounts_with_tasks": accounts_with_tasks,
+            "accounts_stale": accounts_stale,
         },
         "runtime": {
             "ram_available": false,

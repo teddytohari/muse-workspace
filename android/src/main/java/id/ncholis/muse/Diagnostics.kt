@@ -141,6 +141,13 @@ internal data class DiagnosticsSnapshot(
     val downloadsFailed: Int,
     val downloadsCancelled: Int,
     val tempStats: TempStats,
+    // 6. Task Scheduler Health (counts only; never titles/prompts/errors)
+    val tasksScheduledActive: Int = 0,
+    val tasksScheduledPaused: Int = 0,
+    val tasksSyncActive: Int = 0,
+    val tasksSyncQueued: Int = 0,
+    val tasksSyncPaused: Int = 0,
+    val tasksSyncFailed: Int = 0,
 )
 
 /** Defense-in-depth redaction for any generated diagnostic text. */
@@ -294,7 +301,24 @@ internal fun buildDiagnosticCategories(snap: DiagnosticsSnapshot): List<Diagnost
         ),
     )
 
-    return listOf(appCat, accCat, resCat, netCat, dlCat)
+    val taskLevel = if (snap.tasksSyncFailed > 0) HealthLevel.WARN else HealthLevel.OK
+    val taskCat = DiagnosticCategory(
+        id = "tasks",
+        title = "Tugas & Penjadwal",
+        level = taskLevel,
+        summary = "${snap.tasksScheduledActive} aktif · ${snap.tasksSyncQueued + snap.tasksSyncActive} antre · ${snap.tasksSyncFailed} gagal",
+        rows = listOf(
+            DiagnosticRow("Tugas terjadwal aktif", snap.tasksScheduledActive.toString()),
+            DiagnosticRow("Tugas terjadwal dijeda", snap.tasksScheduledPaused.toString()),
+            DiagnosticRow("Sinkronisasi berjalan", snap.tasksSyncActive.toString()),
+            DiagnosticRow("Sinkronisasi antre", snap.tasksSyncQueued.toString()),
+            DiagnosticRow("Sinkronisasi dijeda", snap.tasksSyncPaused.toString()),
+            DiagnosticRow("Sinkronisasi gagal (riwayat)", snap.tasksSyncFailed.toString()),
+            DiagnosticRow("Privasi tugas", "Judul tugas, prompt, dan pesan tidak disertakan"),
+        ),
+    )
+
+    return listOf(appCat, accCat, resCat, netCat, dlCat, taskCat)
 }
 
 internal fun overallHealth(categories: List<DiagnosticCategory>): HealthLevel = when {
@@ -414,6 +438,7 @@ internal fun collectDiagnosticsSnapshot(context: Context, workspacePrefs: Shared
 
     val downloads = AppDownloads.registry.snapshot()
     val tempStats = inspectDownloadTempStats(cacheDir)
+    val taskSummary = AppTasks.registry.diagnosticsSummary(ids, now)
 
     return DiagnosticsSnapshot(
         capturedAtMs = now,
@@ -460,6 +485,12 @@ internal fun collectDiagnosticsSnapshot(context: Context, workspacePrefs: Shared
         downloadsFailed = downloads.count { it.status == DownloadStatus.FAILED },
         downloadsCancelled = downloads.count { it.status == DownloadStatus.CANCELLED },
         tempStats = tempStats,
+        tasksScheduledActive = taskSummary.scheduledActive,
+        tasksScheduledPaused = taskSummary.scheduledPaused,
+        tasksSyncActive = taskSummary.jobsActive,
+        tasksSyncQueued = taskSummary.jobsQueued,
+        tasksSyncPaused = taskSummary.jobsPaused,
+        tasksSyncFailed = taskSummary.jobsFailed,
     )
 }
 

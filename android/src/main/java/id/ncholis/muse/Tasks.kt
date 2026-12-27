@@ -1,5 +1,6 @@
 package id.ncholis.muse
 
+import android.content.SharedPreferences
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -10,8 +11,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CancellationException
 
 data class Scheduled(val title: String, val next: String, val repeat: String, val paused: Boolean)
 
@@ -42,62 +46,356 @@ fun HostedPage(session: Session, visible: Boolean, modifier: Modifier = Modifier
 }
 
 @Composable
-fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit) {
+fun ColumnScope.Tasks(accounts: List<Account>, open: (String) -> Unit, prefs: SharedPreferences? = null) {
     val context = LocalContext.current
-    val results = remember { mutableStateMapOf<String, List<Scheduled>?>() }
-    var queue by remember { mutableStateOf(accounts) }
-    val current = queue.firstOrNull()
-    Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Tugas", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-        TextButton({ queue = if (current == null) accounts else emptyList() }, enabled = accounts.isNotEmpty()) {
-            Text(if (current == null) "Perbarui" else "Hentikan")
+    val registry = AppTasks.registry
+    LaunchedEffect(context) { AppTasks.init(context) }
+
+    val cache by registry.cacheFlow.collectAsState()
+    val queue by registry.queueFlow.collectAsState()
+    val history by registry.historyFlow.collectAsState()
+
+    val validIds = remember(accounts) { accounts.map { it.id }.toSet() }
+    LaunchedEffect(validIds) {
+        registry.pruneOrphanAccounts(validIds)
+    }
+
+    var statusFilter by remember { mutableStateOf(TaskStatusFilter.ALL) }
+    var kindFilter by remember { mutableStateOf(TaskKindFilter.ALL) }
+    var accountFilterId by remember { mutableStateOf<String?>(null) }
+    var showAccountMenu by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+
+    // Keep accountFilterId valid if an account is deleted.
+    LaunchedEffect(validIds, accountFilterId) {
+        if (accountFilterId != null && accountFilterId !in validIds) accountFilterId = null
+    }
+
+    val activeJobs = remember(queue) { queue.filter { it.status.isActive } }
+    val runningJob = remember(queue) { queue.firstOrNull { it.status == TaskJobStatus.RUNNING } }
+    val hasQueued = remember(queue) { queue.any { it.status == TaskJobStatus.QUEUED } }
+    val hasPaused = remember(queue) { queue.any { it.status == TaskJobStatus.PAUSED } }
+
+    // Start the next queued job strictly one at a time (6 GB RAM friendly; zero duplicate runs).
+    LaunchedEffect(runningJob?.id, hasQueued, accounts) {
+        if (runningJob == null && hasQueued) {
+            registry.startNext()
         }
     }
-    if (current != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+
+    val nowMs = System.currentTimeMillis()
+    val overview = remember(cache, validIds, queue, history) {
+        computeTaskOverview(cache, validIds, queue, history)
+    }
+    val filteredRows = remember(cache, accounts, statusFilter, kindFilter, accountFilterId, nowMs) {
+        buildFilteredTaskRows(cache, accounts, statusFilter, kindFilter, accountFilterId, nowMs)
+    }
+
+    val days = remember(filteredRows) {
+        filteredRows
+            .sortedWith(compareBy({ dayOrder(it.task) }, { it.task.next.substringAfterLast(' ').padStart(5, '0') }))
+            .groupBy { dayLabel(it.task) }
+    }
+
+    val c = MaterialTheme.colorScheme
+    val t = MaterialTheme.typography
+
+    Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Tugas", Modifier.weight(1f), style = t.headlineSmall)
+        if (runningJob != null || hasQueued) {
+            TextButton({ registry.pauseAll() }) { Text("Jeda") }
+        } else if (hasPaused) {
+            TextButton({ registry.resumeAll() }) { Text("Lanjutkan") }
+        }
+        if (activeJobs.isNotEmpty()) {
+            TextButton({ registry.cancelAll() }) { Text("Batal", color = c.error) }
+        }
+        TextButton(
+            onClick = { registry.enqueueAll(accounts) },
+            enabled = accounts.isNotEmpty() && activeJobs.size < accounts.size,
+        ) {
+            Text(if (cache.isEmpty()) "Baca jadwal" else "Perbarui")
+        }
+    }
+
+    if (runningJob != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+
     Box(Modifier.weight(1f).fillMaxWidth()) {
-        if (current != null) key(current.id) {
-            val session = remember { Session(context, current.id) {} }
+        if (runningJob != null) key(runningJob.id, runningJob.runToken) {
+            val session = remember { Session(context, runningJob.accountId) {} }
             SessionPage(session, desktop = true)
-            LaunchedEffect(session) {
-                results[current.id] = session.tasks()
-                queue = queue.drop(1)
+            DisposableEffect(runningJob.id, runningJob.runToken) {
+                onDispose {
+                    registry.pauseIfRunning(runningJob.id, runningJob.runToken)
+                }
+            }
+            LaunchedEffect(session, runningJob.id, runningJob.runToken) {
+                try {
+                    val result = session.tasks()
+                    if (result != null) {
+                        val applied = registry.complete(runningJob.id, runningJob.runToken, result)
+                        if (applied && prefs?.getBoolean("alerts", false) == true && result.isNotEmpty()) {
+                            alert(context, "Jadwal ${runningJob.accountName} diperbarui: ${result.size} tugas.")
+                        }
+                    } else {
+                        val failed = registry.fail(runningJob.id, runningJob.runToken, "Jadwal belum terbaca. Periksa halaman Muse.")
+                        if (failed && prefs?.getBoolean("alerts", false) == true) {
+                            alert(context, "Gagal membaca jadwal ${runningJob.accountName}.")
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    registry.pauseIfRunning(runningJob.id, runningJob.runToken)
+                    throw e
+                } catch (e: Exception) {
+                    registry.fail(runningJob.id, runningJob.runToken, e.message ?: "Gagal membaca jadwal.")
+                }
             }
         }
-        val rows = accounts.flatMap { a -> results[a.id].orEmpty().map { a to it } }
-        val days = rows.sortedWith(compareBy({ dayOrder(it.second) }, { it.second.next.substringAfterLast(' ').padStart(5, '0') }))
-            .groupBy { dayLabel(it.second) }
+
         LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (accounts.isEmpty()) item { Text("Masuk ke akun Muse untuk melihat jadwal.") }
-            days.forEach { (day, list) ->
-                item(key = "hari-$day") { Text(day, style = MaterialTheme.typography.titleMedium) }
-                itemsIndexed(list) { index, (a, row) ->
-                    Surface(onClick = { open(a.id) }, shape = MaterialTheme.shapes.large, modifier = Modifier.rise(index).fillMaxWidth()) {
-                        Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            if (!row.paused) Text(row.next.substringAfterLast(' '), Modifier.width(58.dp), maxLines = 1,
-                                style = MaterialTheme.typography.titleMedium)
-                            AccountAvatar(a, around = MaterialTheme.colorScheme.surface)
+            item(key = "disclaimer") {
+                Text(
+                    "Tugas terjadwal dijalankan oleh server Muse. Sinkronisasi di aplikasi ini hanya berjalan saat aplikasi dibuka (tanpa cron latar belakang).",
+                    style = t.bodySmall,
+                    color = c.onSurfaceVariant,
+                )
+            }
+
+            item(key = "overview") {
+                Surface(shape = MaterialTheme.shapes.medium, color = c.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        OverviewStat("Aktif", overview.scheduledActive)
+                        OverviewStat("Dijeda", overview.scheduledPaused)
+                        OverviewStat("Antre", overview.jobsQueued + overview.jobsActive)
+                        OverviewStat("Selesai", overview.jobsCompleted)
+                        OverviewStat("Gagal", overview.jobsFailed, isError = overview.jobsFailed > 0)
+                    }
+                }
+            }
+
+            if (activeJobs.isNotEmpty()) {
+                item(key = "queue-header") {
+                    Text("Antrean sinkronisasi (${activeJobs.size})", style = t.titleSmall, fontWeight = FontWeight.SemiBold)
+                }
+                items(activeJobs, key = { "job-${it.id}" }) { job ->
+                    val pos = queuePositionOf(queue, job.id) ?: 0
+                    Surface(shape = MaterialTheme.shapes.medium, color = c.surface, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("#$pos", style = t.titleSmall, color = c.primary, fontWeight = FontWeight.Bold)
                             Column(Modifier.weight(1f)) {
-                                Text(row.title, style = MaterialTheme.typography.titleSmall)
-                                Text(listOf(a.name, row.repeat).filter { it.isNotBlank() }.joinToString(", "),
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(job.accountName.ifBlank { job.accountId }, style = t.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${job.status.label} · percobaan #${job.attempt} · ${formatTaskTimestamp(job.createdAtMs)}",
+                                    style = t.bodySmall,
+                                    color = c.onSurfaceVariant,
+                                )
+                            }
+                            if (job.status == TaskJobStatus.PAUSED) {
+                                TextButton({ registry.resume(job.id) }) { Text("Lanjut") }
+                            } else {
+                                TextButton({ registry.pause(job.id) }) { Text("Jeda") }
+                            }
+                            TextButton({ registry.cancel(job.id) }) { Text("Batal", color = c.error) }
+                        }
+                    }
+                }
+            }
+
+            if (accounts.isNotEmpty()) {
+                item(key = "filters") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TaskStatusFilter.entries.forEach { f ->
+                                FilterChip(
+                                    selected = statusFilter == f,
+                                    onClick = { statusFilter = f },
+                                    label = { Text(f.label) },
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TaskKindFilter.entries.forEach { f ->
+                                FilterChip(
+                                    selected = kindFilter == f,
+                                    onClick = { kindFilter = f },
+                                    label = { Text(f.label) },
+                                )
+                            }
+                            Box {
+                                val selectedName = accounts.firstOrNull { it.id == accountFilterId }?.name ?: "Semua akun"
+                                TextButton({ showAccountMenu = true }) {
+                                    Text(selectedName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                DropdownMenu(showAccountMenu, { showAccountMenu = false }) {
+                                    DropdownMenuItem({ Text("Semua akun") }, { accountFilterId = null; showAccountMenu = false })
+                                    accounts.forEach { a ->
+                                        DropdownMenuItem({ Text(a.name) }, { accountFilterId = a.id; showAccountMenu = false })
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            items(accounts, key = { it.id }) { a ->
-                val found = results[a.id]
-                Text(a.name + ": " + when {
-                    current == a -> "membaca jadwal…"
-                    a in queue -> "menunggu giliran…"
-                    !results.containsKey(a.id) -> "belum diperiksa."
-                    found == null -> "jadwal belum terbaca. Periksa halaman Muse."
-                    found.isEmpty() -> "tidak ada tugas terjadwal."
-                    else -> "${found.size} tugas."
-                }, style = MaterialTheme.typography.bodySmall)
+
+            if (accounts.isEmpty()) {
+                item(key = "no-accounts") { Text("Masuk ke akun Muse untuk melihat jadwal.", color = c.onSurfaceVariant) }
+            } else if (filteredRows.isEmpty()) {
+                item(key = "empty-tasks") {
+                    Text(
+                        if (cache.isEmpty()) "Belum ada jadwal tersimpan. Ketuk Baca jadwal untuk menyinkronkan."
+                        else "Tidak ada tugas yang cocok dengan filter.",
+                        style = t.bodySmall,
+                        color = c.onSurfaceVariant,
+                    )
+                }
+            }
+
+            days.forEach { (day, list) ->
+                item(key = "hari-$day") { Text(day, style = t.titleMedium) }
+                itemsIndexed(list, key = { idx, row -> "${row.accountId}-${row.task.title}-${row.task.next}-$idx" }) { index, row ->
+                    val account = accounts.firstOrNull { it.id == row.accountId } ?: return@itemsIndexed
+                    Surface(onClick = { open(account.id) }, shape = MaterialTheme.shapes.large, modifier = Modifier.rise(index).fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!row.task.paused) {
+                                Text(
+                                    row.task.next.substringAfterLast(' '),
+                                    Modifier.width(58.dp),
+                                    maxLines = 1,
+                                    style = t.titleMedium,
+                                )
+                            }
+                            AccountAvatar(account, around = c.surface)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(row.task.title, style = t.titleSmall)
+                                Text(
+                                    listOf(account.name, row.kind.label, row.task.repeat).filter { it.isNotBlank() }.joinToString(" · "),
+                                    style = t.bodySmall,
+                                    color = c.onSurfaceVariant,
+                                )
+                                Text(
+                                    "Berikutnya: ${formatNextRunHint(row.task, row.updatedAtMs, row.zoneId, nowMs)}",
+                                    style = t.labelSmall,
+                                    color = if (row.stale) c.error else c.onSurfaceVariant,
+                                )
+                                Text(
+                                    "Dibaca: ${formatTaskTimestamp(row.updatedAtMs, row.zoneId)}",
+                                    style = t.labelSmall,
+                                    color = c.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                if (row.task.paused) "Dijeda" else "Aktif",
+                                style = t.labelSmall,
+                                color = if (row.task.paused) c.onSurfaceVariant else c.primary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (accounts.isNotEmpty()) {
+                item(key = "account-status-header") {
+                    Text("Status per akun", style = t.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                }
+                items(accounts, key = { "acct-${it.id}" }) { a ->
+                    val cached = cache[a.id]
+                    val activeJob = activeJobs.firstOrNull { it.accountId == a.id }
+                    val lastHistory = history.firstOrNull { it.accountId == a.id }
+                    val statusLine = when {
+                        activeJob != null -> "${activeJob.status.label} (posisi #${queuePositionOf(queue, activeJob.id) ?: 1})"
+                        cached != null -> {
+                            val staleTag = if (isTaskCacheStale(cached.updatedAtMs, nowMs)) " · usang" else ""
+                            "${cached.items.size} tugas · dibaca ${formatTaskTimestamp(cached.updatedAtMs, cached.zoneId)}$staleTag"
+                        }
+                        lastHistory?.status == TaskJobStatus.FAILED -> "Gagal: ${lastHistory.error}"
+                        else -> "Belum diperiksa."
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(a.name, style = t.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(statusLine, style = t.bodySmall, color = if (lastHistory?.status == TaskJobStatus.FAILED && cached == null) c.error else c.onSurfaceVariant)
+                        }
+                        if (activeJob == null) {
+                            TextButton({ registry.enqueueAccount(a) }) { Text("Sinkronkan") }
+                        }
+                    }
+                }
+            }
+
+            item(key = "history-header") {
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Riwayat sinkronisasi (${history.size})", Modifier.weight(1f), style = t.titleSmall, fontWeight = FontWeight.SemiBold)
+                    if (history.isNotEmpty()) {
+                        TextButton({ showHistory = !showHistory }) { Text(if (showHistory) "Sembunyikan" else "Tampilkan") }
+                    }
+                }
+            }
+
+            if (showHistory && history.isNotEmpty()) {
+                item(key = "history-clear") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton({ registry.clearHistory() }) { Text("Bersihkan riwayat", color = c.error) }
+                    }
+                }
+                items(history, key = { "hist-${it.id}" }) { h ->
+                    val canRetry = (h.status == TaskJobStatus.FAILED || h.status == TaskJobStatus.CANCELLED) &&
+                        h.accountId in validIds && activeJobs.none { it.accountId == h.accountId }
+                    Surface(shape = MaterialTheme.shapes.medium, color = c.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(h.accountName.ifBlank { h.accountId }, Modifier.weight(1f), style = t.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    h.status.label,
+                                    style = t.labelSmall,
+                                    color = if (h.status == TaskJobStatus.FAILED) c.error else if (h.status == TaskJobStatus.COMPLETED) c.primary else c.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                "Dibuat: ${formatTaskTimestamp(h.createdAtMs)} · Mulai: ${formatTaskTimestamp(h.startedAtMs ?: 0L)} · Selesai: ${formatTaskTimestamp(h.finishedAtMs ?: 0L)}",
+                                style = t.labelSmall,
+                                color = c.onSurfaceVariant,
+                            )
+                            if (h.error.isNotBlank()) {
+                                Text(h.error, style = t.bodySmall, color = c.error)
+                            }
+                            if (canRetry) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    TextButton({
+                                        val name = accounts.firstOrNull { it.id == h.accountId }?.name
+                                        registry.retry(h.id, accountNameOverride = name)
+                                    }) { Text("Ulangi") }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun OverviewStat(label: String, value: Int, isError: Boolean = false) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            value.toString(),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+        )
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

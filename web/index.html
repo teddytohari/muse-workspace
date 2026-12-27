@@ -209,8 +209,29 @@
         <h2>Tugas terjadwal</h2>
         <button id="refresh-tasks" data-icon="refresh">Perbarui semua</button>
       </header>
-      <p>Tugas dibaca dari tiap akun Muse. Untuk mengubah atau menjedanya, buka akunnya.</p>
+      <p>Tugas terjadwal dijalankan oleh server Muse. Sinkronisasi di aplikasi ini berjalan saat aplikasi dibuka (tanpa cron latar belakang). Untuk mengubah atau menjeda tugas Muse, buka akunnya.</p>
+      <div id="task-overview" role="status" aria-label="Ringkasan tugas"></div>
+      <div id="task-queue" hidden></div>
+      <div class="row task-filters" role="group" aria-label="Filter tugas">
+        <label class="sr" for="task-filter-status">Status</label>
+        <select id="task-filter-status">
+          <option value="all">Semua status</option>
+          <option value="active">Aktif</option>
+          <option value="paused">Dijeda</option>
+        </select>
+        <label class="sr" for="task-filter-kind">Jenis tugas</label>
+        <select id="task-filter-kind">
+          <option value="all">Semua jenis</option>
+          <option value="recurring">Berulang</option>
+          <option value="one_time">Sekali</option>
+        </select>
+        <label class="sr" for="task-filter-account">Akun</label>
+        <select id="task-filter-account">
+          <option value="all">Semua akun</option>
+        </select>
+      </div>
       <div id="tasks"></div>
+      <div id="task-history"></div>
     </section>
 
     <section class="page" data-view="pengaturan" aria-label="Pengaturan">
