@@ -15,7 +15,7 @@ REQUIRED_TESTS: Tuple[str, ...] = (
     "id.ncholis.muse.WebViewProfileIsolationTest.clearingDefaultProfileDoesNotClearNamedProfileCookies",
     "id.ncholis.muse.WebViewProfileIsolationTest.namedProfilesKeepIndependentCookieStores",
     "id.ncholis.muse.WebViewProfileIsolationTest.destroyingAndRecreatingWebViewKeepsNamedProfileData",
-    "id.ncholis.muse.WebViewProfileIsolationTest.deletingProfileAfterWebViewDestroyAllowsFreshProfile",
+    "id.ncholis.muse.WebViewProfileIsolationTest.deferredProfileDeletionQueuesAndClearsProfileData",
     "id.ncholis.muse.AccountRemovalTest.removingNamedAccountClearsAccountStateAndUpdatesGroupsAndDrafts",
     "id.ncholis.muse.AccountRemovalTest.removingNamedAccountPreservesDefaultAndOtherNamedProfileCookies",
     "id.ncholis.muse.AccountRemovalTest.removingDefaultAccountClearsDefaultProfileCookiesWithoutClearingNamedProfile",

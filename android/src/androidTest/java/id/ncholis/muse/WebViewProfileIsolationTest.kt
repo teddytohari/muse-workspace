@@ -197,94 +197,210 @@ class WebViewProfileIsolationTest {
         }
     }
 
-    @Test fun deletingProfileAfterWebViewDestroyAllowsFreshProfile() {
+    @Test fun deferredProfileDeletionQueuesAndClearsProfileData() {
         assertTrue(
-            "WebView provider must support MULTI_PROFILE for lifecycle test",
+            "WebView provider must support MULTI_PROFILE for deferred deletion test",
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
         )
 
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val url = "https://example.com/"
-        val cookieName = "muse_delete_" + UUID.randomUUID().toString().replace("-", "")
-        val profileName = "muse-delete-" + UUID.randomUUID()
+        val cookieName = "muse_defer_" + UUID.randomUUID().toString().replace("-", "")
+        val storageKey = "muse_defer_ls_" + UUID.randomUUID().toString().replace("-", "")
+        val prefsName = "muse-test-defer-" + UUID.randomUUID()
+        val targetProfile = "muse-defer-target-" + UUID.randomUUID()
+        val otherProfile = "muse-defer-other-" + UUID.randomUUID()
+        val unusedProfile = "muse-defer-unused-" + UUID.randomUUID()
+        val prefs = context.getSharedPreferences(prefsName, android.content.Context.MODE_PRIVATE)
+        val drafts = Drafts()
         val createdProfiles = LinkedHashSet<String>()
         val activeWebViews = mutableListOf<WebView>()
-        var webView: WebView? = null
+        var defaultCookieManager: CookieManager? = null
+        var otherCookieManager: CookieManager? = null
+        var targetWebView: WebView? = null
+
+        fun loadHtmlAndWait(view: WebView, html: String) {
+            val loaded = java.util.concurrent.CountDownLatch(1)
+            instrumentation.runOnMainSync {
+                view.webViewClient = object : android.webkit.WebViewClient() {
+                    override fun onPageFinished(v: WebView, pageUrl: String) {
+                        loaded.countDown()
+                    }
+                }
+                view.loadDataWithBaseURL(url, html, "text/html", "UTF-8", null)
+            }
+            assertTrue("Timed out waiting for WebView page load", loaded.await(15, java.util.concurrent.TimeUnit.SECONDS))
+        }
+
+        fun evalJs(view: WebView, script: String): String {
+            var result = ""
+            val done = java.util.concurrent.CountDownLatch(1)
+            instrumentation.runOnMainSync {
+                view.evaluateJavascript(script) { value ->
+                    result = value.orEmpty()
+                    done.countDown()
+                }
+            }
+            assertTrue("Timed out waiting for evaluateJavascript: $script", done.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            return result
+        }
 
         try {
+            prefs.edit()
+                .putStringSet("ids", setOf(WebViewTestCleanup.DEFAULT_PROFILE, targetProfile, otherProfile))
+                .apply()
+
             instrumentation.runOnMainSync {
                 val store = ProfileStore.getInstance()
-                createdProfiles += profileName
-                val profile = store.getOrCreateProfile(profileName)
-                profile.cookieManager.setCookie(url, "$cookieName=before-delete; Path=/; Secure")
-                profile.cookieManager.flush()
-                webView = WebView(context).also { activeWebViews += it }
-                WebViewCompat.setProfile(webView!!, profileName)
-                webView!!.loadDataWithBaseURL(url, "<html>lifecycle</html>", "text/html", "UTF-8", null)
+                defaultCookieManager = CookieManager.getInstance()
+                createdProfiles += targetProfile
+                val target = store.getOrCreateProfile(targetProfile)
+                createdProfiles += otherProfile
+                otherCookieManager = store.getOrCreateProfile(otherProfile).cookieManager
+
+                defaultCookieManager!!.setCookie(url, "$cookieName=default; Path=/; Secure")
+                target.cookieManager.setCookie(url, "$cookieName=target; Path=/; Secure")
+                otherCookieManager!!.setCookie(url, "$cookieName=other; Path=/; Secure")
+                defaultCookieManager!!.flush()
+                target.cookieManager.flush()
+                otherCookieManager!!.flush()
+
+                targetWebView = WebView(context).also { activeWebViews += it }
+                WebViewCompat.setProfile(targetWebView!!, targetProfile)
+                targetWebView!!.settings.javaScriptEnabled = true
+                targetWebView!!.settings.domStorageEnabled = true
             }
-            instrumentation.waitForIdleSync()
+            loadHtmlAndWait(targetWebView!!, "<html><body>seed</body></html>")
+            val stored = evalJs(
+                targetWebView!!,
+                "(() => { localStorage.setItem('$storageKey', 'target-storage'); return localStorage.getItem('$storageKey'); })()"
+            )
+            assertEquals("\"target-storage\"", stored)
+
             instrumentation.runOnMainSync {
-                val profile = ProfileStore.getInstance().getProfile(profileName)
-                assertNotNull("Expected created profile '$profileName' to exist before deletion", profile)
-                assertTrue(
-                    "Expected marker cookie on '$profileName' before deletion",
-                    profile!!.cookieManager.getCookie(url).orEmpty().contains("$cookieName=before-delete")
-                )
-                val retiring = webView
-                webView = null
-                if (retiring != null) {
-                    activeWebViews.remove(retiring)
-                    WebViewTestCleanup.destroyWebView(retiring)
-                }
+                val target = ProfileStore.getInstance().getProfile(targetProfile)
+                assertNotNull("Expected target profile before removal", target)
+                assertTrue(target!!.cookieManager.getCookie(url).orEmpty().contains("$cookieName=target"))
+                assertTrue(defaultCookieManager!!.getCookie(url).orEmpty().contains("$cookieName=default"))
+                assertTrue(otherCookieManager!!.getCookie(url).orEmpty().contains("$cookieName=other"))
             }
-            instrumentation.waitForIdleSync()
+
+            // Part A: remove target account while its WebView is active (in-use profile).
+            instrumentation.runOnMainSync {
+                prefs.removeAccount(targetProfile, drafts)
+            }
+
+            assertFalse(
+                "Removed account ID must leave prefs 'ids'",
+                targetProfile in prefs.getStringSet("ids", emptySet()).orEmpty()
+            )
+            assertTrue(
+                "In-use profile must be queued in 'removed-profiles' when WebView retains it",
+                targetProfile in prefs.getStringSet("removed-profiles", emptySet()).orEmpty()
+            )
             instrumentation.runOnMainSync {
                 val store = ProfileStore.getInstance()
-                val deleted = try {
-                    store.deleteProfile(profileName)
-                } catch (e: IllegalStateException) {
-                    throw AssertionError(
-                        "WebView still retains profile '$profileName' after WebView.destroy(); " +
-                            "deletion is deferred and cannot be verified as deleted in this process.",
-                        e
-                    )
-                }
                 assertTrue(
-                    "Expected ProfileStore.deleteProfile('$profileName') to return true after WebView destroy, but returned false",
-                    deleted
+                    "In-use profile must remain registered rather than falsely reported deleted",
+                    targetProfile in store.allProfileNames
                 )
-                assertFalse(
-                    "Deleted profile '$profileName' must no longer appear in ProfileStore.allProfileNames",
-                    profileName in store.allProfileNames
+            }
+
+            // Production cleanRemovedProfiles() calls removeAllCookies(null) asynchronously; poll up to 10s.
+            val cookieDeadline = System.currentTimeMillis() + 10_000L
+            var targetCookieCleared = false
+            while (System.currentTimeMillis() < cookieDeadline) {
+                instrumentation.runOnMainSync {
+                    val profile = ProfileStore.getInstance().getProfile(targetProfile)
+                    targetCookieCleared = profile != null &&
+                        !profile.cookieManager.getCookie(url).orEmpty().contains("$cookieName=")
+                }
+                if (targetCookieCleared) break
+                Thread.sleep(100)
+            }
+            assertTrue("Target profile cookie marker must be cleared by deferred cleanup", targetCookieCleared)
+
+            // Reload origin and poll briefly for WebStorage.deleteAllData() to reflect in localStorage.
+            val storageDeadline = System.currentTimeMillis() + 10_000L
+            var targetStorageCleared = false
+            while (System.currentTimeMillis() < storageDeadline) {
+                loadHtmlAndWait(targetWebView!!, "<html><body>verify</body></html>")
+                val value = evalJs(targetWebView!!, "localStorage.getItem('$storageKey')")
+                if (value == "null") {
+                    targetStorageCleared = true
+                    break
+                }
+                Thread.sleep(150)
+            }
+            assertTrue("Target profile localStorage marker must be cleared by deferred cleanup", targetStorageCleared)
+
+            instrumentation.runOnMainSync {
+                assertTrue(
+                    "Default profile cookie must remain untouched by deferred named-profile cleanup",
+                    defaultCookieManager!!.getCookie(url).orEmpty().contains("$cookieName=default")
                 )
-                assertNull(
-                    "Deleted profile '$profileName' must not be returned by getProfile()",
-                    store.getProfile(profileName)
+                assertTrue(
+                    "Other named profile cookie must remain untouched by deferred named-profile cleanup",
+                    otherCookieManager!!.getCookie(url).orEmpty().contains("$cookieName=other")
+                )
+            }
+
+            // Part B: re-running cleanRemovedProfiles() keeps retained profiles queued, while deleting unused profiles.
+            instrumentation.runOnMainSync {
+                prefs.cleanRemovedProfiles()
+                assertTrue(
+                    "Retained profile must stay queued after cleanRemovedProfiles()",
+                    targetProfile in prefs.getStringSet("removed-profiles", emptySet()).orEmpty()
+                )
+                assertTrue(
+                    "Retained profile must still exist in ProfileStore.allProfileNames",
+                    targetProfile in ProfileStore.getInstance().allProfileNames
                 )
 
-                val recreated = store.getOrCreateProfile(profileName)
-                assertNotNull("Recreated profile '$profileName' must expose a CookieManager", recreated.cookieManager)
-                assertTrue(
-                    "Recreated profile '$profileName' must be listed in ProfileStore.allProfileNames",
-                    profileName in store.allProfileNames
-                )
+                val store = ProfileStore.getInstance()
+                createdProfiles += unusedProfile
+                val unused = store.getOrCreateProfile(unusedProfile)
+                unused.cookieManager.setCookie(url, "$cookieName=unused; Path=/; Secure")
+                unused.cookieManager.flush()
+                assertTrue(unusedProfile in store.allProfileNames)
+
+                val queued = prefs.getStringSet("removed-profiles", emptySet()).orEmpty() + unusedProfile
+                prefs.edit().putStringSet("removed-profiles", queued).apply()
+                prefs.cleanRemovedProfiles()
+
                 assertFalse(
-                    "Fresh recreated profile '$profileName' must not retain cookies from deleted profile",
-                    recreated.cookieManager.getCookie(url).orEmpty().contains("$cookieName=")
+                    "Unused profile should be deleted by cleanRemovedProfiles()",
+                    unusedProfile in store.allProfileNames
+                )
+                assertNull(
+                    "Deleted unused profile must not be returned by getProfile()",
+                    store.getProfile(unusedProfile)
+                )
+                val afterPending = prefs.getStringSet("removed-profiles", emptySet()).orEmpty()
+                assertFalse(
+                    "Successfully deleted unused profile must be removed from 'removed-profiles'",
+                    unusedProfile in afterPending
+                )
+                assertTrue(
+                    "Still-retained profile must remain in 'removed-profiles' after partial cleanup",
+                    targetProfile in afterPending
                 )
             }
         } finally {
             val remainingWebViews = LinkedHashSet<WebView>().apply {
                 addAll(activeWebViews)
-                webView?.let { add(it) }
+                targetWebView?.let { add(it) }
             }.toList()
             WebViewTestCleanup.cleanupOnMainSync(
                 instrumentation = instrumentation,
                 webViews = remainingWebViews,
-                defaultCookieManager = null,
-                defaultCookieMarkers = emptyList(),
+                defaultCookieManager = defaultCookieManager,
+                defaultCookieMarkers = listOf(url to cookieName),
                 namedProfiles = createdProfiles.map { Triple(it, url, listOf(cookieName)) },
+                extraActions = listOf(
+                    "deleteTestPrefs" to { WebViewTestCleanup.deleteTestSharedPreferences(context, prefsName) }
+                ),
             )
         }
     }

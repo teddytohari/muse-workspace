@@ -14,6 +14,7 @@ if SCRIPT_DIR not in sys.path:
 
 import check_instrumentation  # noqa: E402
 import check_kvm  # noqa: E402
+import run_startup_recovery_check  # noqa: E402
 
 
 def _write_xml(root_dir: str, rel_path: str, content: str) -> str:
@@ -275,6 +276,75 @@ class CheckInstrumentationTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertTrue(any("Expected exactly 7 executed tests, found 6." in m for m in msgs))
             self.assertTrue(any("Required tests missing" in m for m in msgs))
+
+
+class StartupRecoveryCheckTests(unittest.TestCase):
+    def test_happy_path_runs_all_phases_in_order(self):
+        calls: list[list[str]] = []
+        sleeps: list[float] = []
+
+        def fake_run(cmd):
+            calls.append(list(cmd))
+            if "instrument" in cmd:
+                return 0, "OK (1 test)"
+            if "start" in cmd:
+                return 0, "Status: ok\nLaunchState: COLD"
+            return 0, ""
+
+        ok, msgs = run_startup_recovery_check.run_startup_recovery_check(
+            run_fn=fake_run,
+            sleep_fn=sleeps.append,
+        )
+        self.assertTrue(ok, msgs)
+        self.assertEqual(len(calls), 4)
+        self.assertIn("force-stop", calls[1])
+        self.assertIn("start", calls[2])
+        self.assertEqual(sleeps, [2.0])
+
+    def test_instrument_failure_text_fails_even_with_zero_exit_code(self):
+        def fake_run(cmd):
+            if "instrument" in cmd:
+                return 0, "FAILURES!!!\nTests run: 1,  Failures: 1"
+            return 0, ""
+
+        ok, msgs = run_startup_recovery_check.run_startup_recovery_check(
+            run_fn=fake_run,
+            sleep_fn=lambda _: None,
+        )
+        self.assertFalse(ok)
+        self.assertTrue(any("did not report a passing single test" in m for m in msgs))
+
+    def test_skipped_assumption_probe_is_rejected(self):
+        def fake_run(cmd):
+            if "instrument" in cmd:
+                return 0, "AssumptionViolatedException\nOK (0 tests)"
+            return 0, ""
+
+        ok, msgs = run_startup_recovery_check.run_startup_recovery_check(
+            run_fn=fake_run,
+            sleep_fn=lambda _: None,
+        )
+        self.assertFalse(ok)
+        self.assertTrue(any("did not report a passing single test" in m for m in msgs))
+
+    def test_phase3_nonzero_exit_fails(self):
+        call_count = 0
+
+        def fake_run(cmd):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 4:
+                return 1, "Process crashed"
+            if "instrument" in cmd:
+                return 0, "OK (1 test)"
+            return 0, "Status: ok"
+
+        ok, msgs = run_startup_recovery_check.run_startup_recovery_check(
+            run_fn=fake_run,
+            sleep_fn=lambda _: None,
+        )
+        self.assertFalse(ok)
+        self.assertTrue(any("Phase 3" in m and "exited with code 1" in m for m in msgs))
 
 
 if __name__ == "__main__":
