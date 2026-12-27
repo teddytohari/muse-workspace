@@ -102,32 +102,47 @@ internal fun night() = MaterialTheme.colorScheme.background.luminance() < .5f
 
 /** Warna kamar menurut urutan akun, supaya kamar yang berdekatan tidak sewarna. */
 @Composable
-internal fun roomColor(id: String): Color {
-    val prefs = LocalContext.current.getSharedPreferences("workspace", Context.MODE_PRIVATE)
-    val order = remember(id) { prefs.getStringSet("ids", emptySet()).orEmpty().sortedBy { prefs.getString(it, "") }.indexOf(id) }
+internal fun roomColor(id: String, order: Int = -1): Color {
+    val resolvedOrder = if (order >= 0) {
+        order
+    } else {
+        val prefs = LocalContext.current.getSharedPreferences("workspace", Context.MODE_PRIVATE)
+        remember(id) { prefs.getStringSet("ids", emptySet()).orEmpty().sortedBy { prefs.getString(it, "") }.indexOf(id) }
+    }
     val rooms = if (night()) roomsDark else roomsLight
-    return Color(rooms[Math.floorMod(if (order >= 0) order else id.hashCode(), rooms.size)])
+    return Color(rooms[Math.floorMod(if (resolvedOrder >= 0) resolvedOrder else id.hashCode(), rooms.size)])
 }
 
 /** Wajah akun; cincin di sekelilingnya menunjukkan sisa kuota. */
 @Composable
-fun AccountAvatar(a: Account, unread: Boolean = false, size: Dp = 44.dp, around: Color = MaterialTheme.colorScheme.background) {
+fun AccountAvatar(
+    a: Account,
+    unread: Boolean = false,
+    size: Dp = 44.dp,
+    around: Color = MaterialTheme.colorScheme.background,
+    order: Int = -1,
+) {
     val c = MaterialTheme.colorScheme
     val prefs = LocalContext.current.getSharedPreferences("workspace", Context.MODE_PRIVATE)
     val saved = avatars[a.id] ?: prefs.getString("avatar-${a.id}", null)
     val photo = remember(saved) { dataImage(saved) }
-    var filled by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { filled = true }
-    val left by animateFloatAsState(if (filled) (a.percent ?: 0) / 100f else 0f, tween(900, easing = EaseOutCubic), label = "Kuota")
+    val target = (a.percent ?: 0) / 100f
+    val left: Float = if (motionEnabled) {
+        var filled by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { filled = true }
+        animateFloatAsState(if (filled) target else 0f, tween(900, easing = EaseOutCubic), label = "Kuota").value
+    } else {
+        target
+    }
     val ring = if ((a.percent ?: 100) <= 20) (if (night()) Color(0xFFFFB088) else Color(0xFFA02C05)) else c.onBackground
-    val line = if (size > 60.dp) 4.dp else 3.dp
+    val line = if (size > 60.dp) 4.dp else if (size < 38.dp) 2.5.dp else 3.dp
     Box(Modifier.size(size)) {
         Box(Modifier.fillMaxSize().drawBehind {
             val w = line.toPx()
             val area = Size(this.size.width - w, this.size.height - w)
             drawArc(ring.copy(alpha = .2f), 0f, 360f, false, Offset(w / 2, w / 2), area, style = Stroke(w))
             if (left > 0f) drawArc(ring, -90f, 360f * left, false, Offset(w / 2, w / 2), area, style = Stroke(w, cap = StrokeCap.Round))
-        }.padding(line * 2).clip(CircleShape).background(roomColor(a.id)), contentAlignment = Alignment.Center) {
+        }.padding(line * 2).clip(CircleShape).background(roomColor(a.id, order)), contentAlignment = Alignment.Center) {
             if (photo != null) Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else Text(a.name.split(Regex("\\s+")).take(2).joinToString("") { it.take(1) }.uppercase(),
                 color = c.onBackground, fontSize = (size.value * .3f).sp, fontWeight = FontWeight.ExtraBold)
@@ -142,6 +157,7 @@ fun AccountAvatar(a: Account, unread: Boolean = false, size: Dp = 44.dp, around:
 /** Naik-turun pelan untuk akun yang sedang bekerja atau punya balasan baru. */
 @Composable
 internal fun Modifier.bob(): Modifier {
+    if (!motionEnabled) return this
     val y = rememberInfiniteTransition(label = "Kerja").animateFloat(0f, -5f,
         infiniteRepeatable(tween(750, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "Naik turun")
     return graphicsLayer { translationY = y.value.dp.toPx() }
@@ -150,6 +166,7 @@ internal fun Modifier.bob(): Modifier {
 /** Mengetuk pelan agar terlihat bahwa Muse menunggu jawaban. */
 @Composable
 internal fun Modifier.knock(): Modifier {
+    if (!motionEnabled) return this
     val turn = rememberInfiniteTransition(label = "Menunggu").animateFloat(0f, 0f, infiniteRepeatable(keyframes {
         durationMillis = 2600
         0f at 1900
@@ -163,6 +180,15 @@ internal fun Modifier.knock(): Modifier {
 
 @Composable
 internal fun Dots(color: Color = MaterialTheme.colorScheme.primary) {
+    if (!motionEnabled) {
+        Row(Modifier.padding(vertical = 5.dp).semantics { contentDescription = "Sedang menulis" },
+            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            repeat(3) {
+                Box(Modifier.size(8.dp).background(color, CircleShape))
+            }
+        }
+        return
+    }
     val move = rememberInfiniteTransition(label = "Menulis")
     Row(Modifier.padding(vertical = 5.dp).semantics { contentDescription = "Sedang menulis" },
         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -181,6 +207,7 @@ internal fun Dots(color: Color = MaterialTheme.colorScheme.primary) {
 /** Masuk berurutan satu kali saat layar dibuka. */
 @Composable
 internal fun Modifier.rise(index: Int): Modifier {
+    if (!motionEnabled) return this
     // Baris yang digulir kembali ke layar tidak mengulang geraknya.
     var seen by rememberSaveable { mutableStateOf(false) }
     val shown = remember { Animatable(if (seen) 1f else 0f) }

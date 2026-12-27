@@ -118,6 +118,8 @@ label { display: block; margin: 15px 0 6px; font-size: .94rem; font-weight: 650;
   input:not([type=checkbox]), select, textarea { font-size: 16px; }
 }
 :root[data-motion=off] :is(*, *::before, *::after) { transition-duration: 0s !important; animation-duration: 0s !important; }
+:root[data-motion=off] .net.on i { box-shadow: none !important; }
+:root[data-motion=off] .face { transition: none !important; }
 
 /* Gerak: menandai perpindahan, balasan baru, dan Muse yang sedang bekerja. */
 :root[data-motion=on] {

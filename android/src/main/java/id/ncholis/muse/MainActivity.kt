@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        systemAnimatorScale = readSystemAnimatorScale(this)
         resumed = true
     }
 
@@ -100,6 +101,7 @@ class MainActivity : ComponentActivity() {
         prefs.cleanRemovedProfiles()
         AppDownloads.init(applicationContext)
         AppTasks.init(applicationContext)
+        initMotionPreference(applicationContext, prefs)
         MuseVpn.init(applicationContext, prefs)
         palette = prefs.getString("palette", "").orEmpty()
         darkMode = prefs.getBoolean("dark", true)

@@ -80,7 +80,7 @@ function applyMotion() {
   $('motion-note').textContent = value === 'system' && calm.matches
     ? 'Efek animasi Windows sedang mati, jadi aplikasi ikut diam. Pilih Nyala untuk menyalakannya di sini.' : '';
 }
-$('motion').value = localStorage.getItem('gerak') ?? 'on';
+$('motion').value = localStorage.getItem('gerak') ?? 'system';
 $('motion').onchange = () => { localStorage.setItem('gerak', $('motion').value); applyMotion(); };
 calm.addEventListener('change', applyMotion);
 applyMotion();

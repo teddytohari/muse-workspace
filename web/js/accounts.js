@@ -18,9 +18,44 @@ function ago(ms) {
   return `${Math.round(minutes / 1440)} hari lalu`;
 }
 
-let sortQuota = false;
+const ACCOUNT_VIEW_KEY = 'akun-view';
+const ACCOUNT_SORT_KEY = 'akun-sort';
+let accountViewMode = ['grid', 'list', 'compact'].includes(localStorage.getItem(ACCOUNT_VIEW_KEY)) ? localStorage.getItem(ACCOUNT_VIEW_KEY) : 'grid';
+let accountSortMode = ['pinned', 'name', 'status', 'quota', 'recent'].includes(localStorage.getItem(ACCOUNT_SORT_KEY)) ? localStorage.getItem(ACCOUNT_SORT_KEY) : 'pinned';
 let unreadAccounts = {};
 let checkingUnread = false;
+
+function accountStatusRank(a, seen, unreadCount) {
+  if (a.logged_in && seen?.approvals?.length) return 0;
+  if (a.logged_in && seen?.working) return 1;
+  if (unreadCount > 0) return 2;
+  if (!a.logged_in) return 3;
+  const f = fuel(a.quota);
+  if (f && f.left <= 0) return 4;
+  if (f) return 5;
+  return 6;
+}
+
+function filterAndSortAccounts(accounts, opts = {}) {
+  const { tag = null, status = 'all', term = '', sort = 'pinned', unread = {}, glanceMap = {} } = opts;
+  const needle = String(term).trim().toLocaleLowerCase('id');
+  const filtered = accounts
+    .filter((a) => !tag || a.tags.includes(tag))
+    .filter((a) => status === 'all'
+      || (status === 'unread' ? Boolean(unread[a.id]?.count)
+        : status === 'pinned' ? Boolean(a.pinned)
+        : Boolean(a.logged_in) === (status === 'ready')))
+    .filter((a) => !needle || [a.alias, ...a.tags].some((s) => s.toLocaleLowerCase('id').includes(needle)));
+  const remaining = (item) => (item.logged_in ? fuel(item.quota)?.left ?? -1 : -1);
+  return [...filtered].sort((a, b) => {
+    let order = 0;
+    if (sort === 'pinned') order = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    else if (sort === 'status') order = accountStatusRank(a, glanceMap[a.id], unread[a.id]?.count ?? 0) - accountStatusRank(b, glanceMap[b.id], unread[b.id]?.count ?? 0);
+    else if (sort === 'quota') order = remaining(b) - remaining(a);
+    else if (sort === 'recent') order = (b.quota?.updated_at_ms ?? 0) - (a.quota?.updated_at_ms ?? 0);
+    return order || a.alias.localeCompare(b.alias, 'id');
+  });
+}
 
 async function refreshUnread() {
   if (checkingUnread || document.hidden || document.body.dataset.screen !== 'siap') return;
@@ -173,9 +208,41 @@ const dots = () => h('span', { className: 'dots', role: 'img', ariaLabel: 'Sedan
 const spoken = {};
 const stations = new Map();
 
-function renderBoard() {
+function stationCacheKey(a, i) {
+  const seen = glance[a.id];
+  return [
+    a.id, a.alias, a.pinned, a.logged_in, a.direct,
+    a.avatar ? `${a.avatar.length}:${a.avatar.slice(-12)}` : '',
+    a.quota?.plan_used_percent ?? '', a.quota?.extra_used_percent ?? '', a.quota?.updated_at_ms ?? '',
+    i, unreadAccounts[a.id]?.count ?? 0,
+    seen?.working ?? false, seen?.last ?? '', seen?.approvals?.[0]?.title ?? '',
+    busy.has(a.id), waitingLogin.has(a.id), networkName(a), state.local,
+  ].join('|');
+}
+
+function applyBoardViewMode() {
+  const box = $('stations');
+  if (box) box.dataset.viewMode = accountViewMode;
+  const switcher = $('board-view');
+  if (switcher) {
+    for (const btn of switcher.querySelectorAll('button[data-mode]')) {
+      btn.ariaPressed = String(btn.dataset.mode === accountViewMode);
+    }
+  }
+}
+
+function renderBoard(filtered) {
+  applyBoardViewMode();
   const all = state.accounts;
-  const names = (list) => list.length === 1 ? list[0].alias : `${list.length} Muse`;
+  const list = filtered ?? filterAndSortAccounts(all, {
+    tag: tagFilter,
+    status: $('filter')?.value ?? 'all',
+    term: $('account-search')?.value ?? '',
+    sort: accountSortMode,
+    unread: unreadAccounts,
+    glanceMap: glance,
+  });
+  const names = (items) => items.length === 1 ? items[0].alias : `${items.length} Muse`;
   const waiting = all.filter((a) => a.logged_in && glance[a.id]?.approvals?.length);
   const working = all.filter((a) => a.logged_in && glance[a.id]?.working);
   const unread = all.filter((a) => unreadAccounts[a.id]?.count);
@@ -188,16 +255,33 @@ function renderBoard() {
   $('board-best').hidden = !top || all.length < 2;
   $('board-refresh').disabled = !all.length || busy.size > 0;
   $('board-refresh').classList.toggle('spinning', busy.size > 0);
+  const box = $('stations');
+  if (!list.length) {
+    const emptyText = all.length ? 'Tidak ada akun yang cocok dengan pencarian atau filter.' : 'Belum ada akun. Pilih Tambah akun untuk masuk ke Muse.';
+    const resetBtn = all.length ? h('button', {
+      type: 'button', textContent: 'Tampilkan semua',
+      onclick: () => {
+        tagFilter = null;
+        if ($('filter')) $('filter').value = 'all';
+        if ($('account-search')) $('account-search').value = '';
+        renderAccounts();
+      },
+    }) : null;
+    box.replaceChildren(h('li', { className: 'blank' }, h('p', { textContent: emptyText }), resetBtn));
+    return;
+  }
   // Kartu yang isinya sama tidak dibuat ulang, supaya fokus dan geraknya tidak terputus.
-  const next = all.map((a, i) => {
-    const key = JSON.stringify([a, i, unreadAccounts[a.id]?.count, glance[a.id], busy.has(a.id), waitingLogin.has(a.id), networkName(a), state.local]);
+  const next = list.map((a, i) => {
+    const key = stationCacheKey(a, i);
     const old = stations.get(a.id);
     if (old?.key === key) return old.el;
     const el = station(a, i);
     stations.set(a.id, { key, el });
     return el;
   });
-  const box = $('stations');
+  const keepIds = new Set(list.map((a) => a.id));
+  for (const id of [...stations.keys()]) if (!keepIds.has(id)) stations.delete(id);
+  for (const child of [...box.children]) if (child.classList.contains('blank')) child.remove();
   next.forEach((el, i) => {
     const there = box.children[i];
     if (there === el) return;
@@ -208,26 +292,33 @@ function renderBoard() {
 $('board-best').onclick = () => $('best').click();
 $('board-refresh').onclick = () => $('refresh-all').click();
 $('board-add').onclick = () => $('add-account').click();
+if ($('board-view')) {
+  for (const btn of $('board-view').querySelectorAll('button[data-mode]')) {
+    btn.onclick = () => {
+      accountViewMode = btn.dataset.mode;
+      try { localStorage.setItem(ACCOUNT_VIEW_KEY, accountViewMode); } catch (_) {}
+      applyBoardViewMode();
+    };
+  }
+}
 
 function renderAccounts() {
-  renderBoard();
   const tags = [...new Set(state.accounts.flatMap((a) => a.tags))].sort();
   if (!tags.includes(tagFilter)) tagFilter = null;
   $('tags').replaceChildren(...tags.map((t) => h('button', {
     textContent: t, ariaPressed: String(t === tagFilter), onclick: () => { tagFilter = t === tagFilter ? null : t; renderAccounts(); },
   })));
   const statusFilter = $('filter').value;
-  const term = $('account-search').value.trim().toLocaleLowerCase('id');
-  const list = state.accounts
-    .filter((a) => !tagFilter || a.tags.includes(tagFilter))
-    .filter((a) => statusFilter === 'all' || (statusFilter === 'unread'
-      ? unreadAccounts[a.id]?.count : Boolean(a.logged_in) === (statusFilter === 'ready')))
-    .filter((a) => [a.alias, ...a.tags].some((s) => s.toLocaleLowerCase('id').includes(term)))
-    .sort((a, b) => {
-      const remaining = (item) => item.logged_in ? fuel(item.quota)?.left ?? -1 : -1;
-      const order = sortQuota ? remaining(b) - remaining(a) : b.pinned - a.pinned;
-      return order || a.alias.localeCompare(b.alias, 'id');
-    });
+  const term = $('account-search').value;
+  const list = filterAndSortAccounts(state.accounts, {
+    tag: tagFilter,
+    status: statusFilter,
+    term,
+    sort: accountSortMode,
+    unread: unreadAccounts,
+    glanceMap: glance,
+  });
+  renderBoard(list);
   $('account-count').textContent = state.accounts.length;
   $('network-label').textContent = state.network.enabled ? networkName() : 'VPN mati';
   $('network').classList.toggle('enabled', state.network.enabled);
@@ -242,12 +333,14 @@ function renderAccounts() {
 
 $('account-search').oninput = renderAccounts;
 $('filter').onchange = renderAccounts;
-$('sort-quota').onclick = () => {
-  sortQuota = !sortQuota;
-  $('sort-quota').ariaPressed = String(sortQuota);
-  $('sort-quota').title = sortQuota ? 'Kembali ke urutan nama' : 'Urutkan dari kuota tertinggi';
-  renderAccounts();
-};
+if ($('sort-mode')) {
+  $('sort-mode').value = accountSortMode;
+  $('sort-mode').onchange = () => {
+    accountSortMode = $('sort-mode').value;
+    try { localStorage.setItem(ACCOUNT_SORT_KEY, accountSortMode); } catch (_) {}
+    renderAccounts();
+  };
+}
 $('network').onclick = () => {
   go('pengaturan');
   if (state.local) $('edit-vpn').scrollIntoView({ block: 'center' });

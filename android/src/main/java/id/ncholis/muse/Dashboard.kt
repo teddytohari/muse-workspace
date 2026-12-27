@@ -63,12 +63,14 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
     var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableIntStateOf(0) }
-    var sorted by rememberSaveable { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf(AccountFilterMode.ALL) }
+    var sortMode by remember { mutableStateOf(loadAccountSortMode(prefs)) }
+    var viewMode by remember { mutableStateOf(loadAccountViewMode(prefs)) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     val all = remember(ids, revision) { ids.map { prefs.account(it) } }
-    val usable = all.filter { multi || it.id == "default" }
+    val idToOrder = remember(ids) { ids.withIndex().associate { (i, id) -> id to i } }
+    val usable = remember(all, multi) { all.filter { multi || it.id == "default" } }
     var unread by remember(ids) { mutableStateOf(ids.filter { prefs.contains("unread-$it") }.toSet()) }
     DisposableEffect(prefs, ids) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -127,13 +129,18 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
         }
     }
     val connected = usable.filter { it.percent != null }
-    // Isi tab naik sambil muncul setiap kali tab berganti.
-    val enter = remember(tab) { Animatable(0f) }
-    LaunchedEffect(enter) { enter.animateTo(1f, tween(260, easing = EaseOut)) }
-    Column(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(c.background).padding(top = 14.dp).graphicsLayer {
-        alpha = enter.value
-        translationY = (1f - enter.value) * 14.dp.toPx()
-    }) {
+    // Isi tab naik sambil muncul setiap kali tab berganti (dinonaktifkan saat Mode Ringan).
+    val sheetModifier = if (motionEnabled) {
+        val enter = remember(tab) { Animatable(0f) }
+        LaunchedEffect(enter) { enter.animateTo(1f, tween(260, easing = EaseOut)) }
+        Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(c.background).padding(top = 14.dp).graphicsLayer {
+            alpha = enter.value
+            translationY = (1f - enter.value) * 14.dp.toPx()
+        }
+    } else {
+        Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(c.background).padding(top = 14.dp)
+    }
+    Column(sheetModifier) {
     if (blocked && tab in listOf(2, 4)) {
         Column(Modifier.weight(1f).padding(20.dp)) {
             Text("Sambungkan VPN untuk membuka Muse.", style = t.titleMedium)
@@ -148,7 +155,11 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
     } else if (tab == 5) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
             Text("Pengaturan", Modifier.padding(6.dp, 4.dp, 6.dp, 14.dp), style = t.headlineSmall)
-            Section("Tema", 0) { ThemePicker(prefs, dark) }
+            Section("Tema", 0) {
+                ThemePicker(prefs, dark)
+                Spacer(Modifier.height(8.dp))
+                MotionPicker(prefs)
+            }
             Section("VPN", 1) { VpnSettings() }
             Section("Chat", 2) {
                 AutoPipSetting(prefs)
@@ -185,124 +196,251 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
         if (updating != null) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (failed > 0) Text("$failed akun gagal diperbarui. Data lama tetap ditampilkan.",
             Modifier.padding(horizontal = 18.dp), style = t.bodySmall, color = c.error)
-        val labels = listOf("Semua akun", "Terhubung", "Perlu masuk", "Disematkan")
-        val visible = all.filter {
-            (it.name + " " + it.tags).contains(query.trim(), true) && when(filter) {
-                1 -> it.percent != null
-                2 -> it.login
-                3 -> it.pinned
-                else -> true
-            }
-        }.sortedByDescending { if (sorted) it.percent ?: -1 else if (it.pinned) 1 else 0 }
+        val approvalsIds = remember(live) {
+            live.filterValues { (it.optJSONArray("approvals")?.length() ?: 0) > 0 }.keys
+        }
+        val workingIds = remember(live) {
+            live.filterValues { it.optBoolean("working") }.keys
+        }
+        val visible = remember(all, query, filter, sortMode, unread, approvalsIds, workingIds) {
+            filterAndSortAccounts(all, query, filter, sortMode, unread, approvalsIds, workingIds)
+        }
         val state = rememberLazyListState()
         val recent = prefs.getString("last", null)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state, contentPadding = PaddingValues(12.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (blocked) item {
-                TextButton({ showTab(5) }) { Text("VPN terputus · Atur koneksi", color = c.error) }
-            }
-            if (ids.size > 1 || query.isNotEmpty() || filter != 0) item {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    singleLine = true, shape = corners.medium,
-                    colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = c.surface, unfocusedBorderColor = c.outlineVariant),
-                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                    trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Hapus pencarian") } },
-                    placeholder = { Text("Cari akun atau tag") })
-                Row(Modifier.fillMaxWidth().padding(6.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    var menu by remember { mutableStateOf(false) }
-                    Box(Modifier.weight(1f)) {
-                        TextButton({ menu = true }) {
-                            Text(labels[filter], color = if (filter == 0) c.onSurfaceVariant else c.primary)
-                            Icon(Icons.Default.ArrowDropDown, null, tint = c.onSurfaceVariant)
-                        }
-                        DropdownMenu(menu, { menu = false }) {
-                            labels.forEachIndexed { i, label ->
-                                DropdownMenuItem({ Text(label) }, { filter = i; menu = false })
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val cols = gridColumnsForWidth(maxWidth.value.toInt())
+            LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(12.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(if (viewMode == AccountViewMode.COMPACT) 6.dp else 10.dp)) {
+                if (blocked) item {
+                    TextButton({ showTab(5) }) { Text("VPN terputus · Atur koneksi", color = c.error) }
+                }
+                if (ids.size > 1 || query.isNotEmpty() || filter != AccountFilterMode.ALL) item(key = "controls") {
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        singleLine = true, shape = corners.medium,
+                        colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = c.surface, unfocusedBorderColor = c.outlineVariant),
+                        leadingIcon = { Icon(Icons.Default.Search, null) },
+                        trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Hapus pencarian") } },
+                        placeholder = { Text("Cari akun atau tag") })
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        var filterMenu by remember { mutableStateOf(false) }
+                        Box {
+                            TextButton({ filterMenu = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                Text(filter.label, style = t.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = if (filter == AccountFilterMode.ALL) c.onSurfaceVariant else c.primary)
+                                Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp), tint = c.onSurfaceVariant)
                             }
-                        }
-                    }
-                    TextButton({ sorted = !sorted }, shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.textButtonColors(containerColor = if (sorted) c.primaryContainer else Color.Transparent)) {
-                        Text(if (sorted) "↓  Sisa kuota" else "↕  Sisa kuota")
-                    }
-                }
-            }
-            if (filter != 0 || query.isNotBlank()) item {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${visible.size} dari ${ids.size} akun", Modifier.weight(1f), style = t.bodySmall)
-                    TextButton({ filter = 0; query = "" }) { Text("Tampilkan semua") }
-                }
-            }
-            if (visible.isEmpty()) item {
-                Text(if (ids.isEmpty()) "Ketuk Tambah untuk masuk ke akun Muse pertama." else "Tidak ada akun yang cocok.",
-                    Modifier.padding(16.dp), color = c.onSurfaceVariant)
-            }
-            // Deretan wajah untuk loncat ke satu akun.
-            if (usable.size > 4 && query.isEmpty() && filter == 0) item(key = "wajah") {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    usable.forEach { a ->
-                        Column(Modifier.width(60.dp).clickable { if (blocked) showTab(5) else open(a.id) },
-                            horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(if (live[a.id]?.optBoolean("working") == true) Modifier.bob() else Modifier) {
-                                AccountAvatar(a, a.id in unread, 54.dp)
-                            }
-                            Text(a.name, style = t.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-            visible.forEach { a ->
-                val card = live[a.id]?.optJSONArray("approvals")?.optJSONObject(0) ?: return@forEach
-                item(key = "izin-" + a.id) {
-                    val title = card.optString("title")
-                    val buttons = card.optJSONArray("buttons")
-                    Surface(Modifier.animateItem().fillMaxWidth(), shape = corners.large, color = call, contentColor = onCall) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Box(Modifier.knock()) { AccountAvatar(a, size = 52.dp, around = call) }
-                                Column(Modifier.weight(1f)) {
-                                    Text(a.name + " menunggu Anda", style = t.titleMedium)
-                                    Text(title)
+                            DropdownMenu(filterMenu, { filterMenu = false }) {
+                                AccountFilterMode.entries.forEach { m ->
+                                    DropdownMenuItem({ Text(m.label) }, { filter = m; filterMenu = false })
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                repeat(buttons?.length() ?: 0) { i ->
-                                    val label = buttons!!.getString(i)
-                                    if (i == 0) Button({ press(a.id, title, label) }, Modifier.weight(1f), shape = corners.small,
-                                        colors = ButtonDefaults.buttonColors(onCall, Color.White)) { Text(label) }
-                                    else OutlinedButton({ press(a.id, title, label) }, Modifier.weight(1f), shape = corners.small,
-                                        border = BorderStroke(1.dp, onCall), colors = ButtonDefaults.outlinedButtonColors(contentColor = onCall)) { Text(label) }
+                        }
+                        var sortMenu by remember { mutableStateOf(false) }
+                        Box(Modifier.weight(1f)) {
+                            TextButton({ sortMenu = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                Text("↕ ${sortMode.label}", style = t.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = if (sortMode == AccountSortMode.PINNED) c.onSurfaceVariant else c.primary)
+                            }
+                            DropdownMenu(sortMenu, { sortMenu = false }) {
+                                AccountSortMode.entries.forEach { m ->
+                                    DropdownMenuItem({ Text(m.label) }, {
+                                        sortMode = m
+                                        saveAccountSortMode(prefs, m)
+                                        sortMenu = false
+                                    })
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            AccountViewMode.entries.forEach { mode ->
+                                val active = viewMode == mode
+                                TextButton(
+                                    onClick = {
+                                        viewMode = mode
+                                        saveAccountViewMode(prefs, mode)
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    colors = ButtonDefaults.textButtonColors(
+                                        containerColor = if (active) c.primaryContainer else Color.Transparent,
+                                        contentColor = if (active) c.onPrimaryContainer else c.onSurfaceVariant,
+                                    ),
+                                    modifier = Modifier.semantics { selected = active },
+                                ) {
+                                    Text(mode.label, style = t.labelSmall, maxLines = 1)
                                 }
                             }
                         }
                     }
+                } else if (ids.size == 1) item(key = "single-view-switch") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.End) {
+                        AccountViewMode.entries.forEach { mode ->
+                            val active = viewMode == mode
+                            TextButton(
+                                onClick = {
+                                    viewMode = mode
+                                    saveAccountViewMode(prefs, mode)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                colors = ButtonDefaults.textButtonColors(
+                                    containerColor = if (active) c.primaryContainer else Color.Transparent,
+                                    contentColor = if (active) c.onPrimaryContainer else c.onSurfaceVariant,
+                                ),
+                                modifier = Modifier.semantics { selected = active },
+                            ) {
+                                Text(mode.label, style = t.labelSmall, maxLines = 1)
+                            }
+                        }
+                    }
                 }
-            }
-            itemsIndexed(visible, key = { _, it -> it.id }) { index, a ->
-                Box(Modifier.animateItem().rise(index)) { AccountRow(
-                    last = live[a.id]?.optString("last").orEmpty(), working = live[a.id]?.optBoolean("working") == true,
-                    live = live[a.id]?.let {
-                        if (it.optJSONArray("approvals")?.length() ?: 0 > 0) "Menunggu Anda" else if (it.optBoolean("working")) "Sedang menulis" else null
-                    },
-                    a = a, expanded = expanded == a.id, enabled = a in usable, updating = updating == a.id, accent = accent,
-                    recent = recent == a.id, unread = a.id in unread,
-                    expand = { expanded = if (expanded == a.id) null else a.id },
-                    open = { queue = emptyList(); if (blocked) showTab(5) else open(a.id) },
-                    save = { name, tags, pinned ->
-                        prefs.edit().putString(a.id, name).putString("tags-"+a.id, tags)
-                            .putBoolean("pin-"+a.id, pinned).apply()
-                        revision++
-                    }, all = all, canDelete = updating == null, canRefresh = !blocked && a in usable && updating == null,
-                    refresh = { failed = 0; queue = listOf(a.id) },
-                    affected = { prefs.affectedGroups(a.id) },
-                    remove = {
-                        prefs.removeAccount(a.id, drafts)
-                        expanded = null
-                        query = ""
-                        filter = 0
-                        failed = 0
-                        refreshed()
-                    }) }
+                if (filter != AccountFilterMode.ALL || query.isNotBlank()) item(key = "filter-count") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${visible.size} dari ${ids.size} akun", Modifier.weight(1f), style = t.bodySmall)
+                        TextButton({ filter = AccountFilterMode.ALL; query = "" }) { Text("Tampilkan semua") }
+                    }
+                }
+                if (visible.isEmpty()) item(key = "empty-accounts") {
+                    Text(
+                        if (ids.isEmpty()) "Ketuk Tambah untuk masuk ke akun Muse pertama."
+                        else "Tidak ada akun yang cocok dengan pencarian atau filter.",
+                        Modifier.padding(16.dp),
+                        color = c.onSurfaceVariant,
+                    )
+                }
+                // Deretan wajah hanya pada mode Daftar agar tidak menduplikasi kartu Grid/Ringkas.
+                if (viewMode == AccountViewMode.LIST && usable.size > 4 && query.isEmpty() && filter == AccountFilterMode.ALL) item(key = "wajah") {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        usable.forEach { a ->
+                            Column(Modifier.width(60.dp).clickable { if (blocked) showTab(5) else open(a.id) },
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(if (a.id in workingIds) Modifier.bob() else Modifier) {
+                                    AccountAvatar(a, a.id in unread, 54.dp, order = idToOrder[a.id] ?: -1)
+                                }
+                                Text(a.name, style = t.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                visible.forEach { a ->
+                    val card = live[a.id]?.optJSONArray("approvals")?.optJSONObject(0) ?: return@forEach
+                    item(key = "izin-" + a.id) {
+                        val title = card.optString("title")
+                        val buttons = card.optJSONArray("buttons")
+                        Surface(Modifier.then(if (motionEnabled) Modifier.animateItem() else Modifier).fillMaxWidth(),
+                            shape = corners.large, color = call, contentColor = onCall) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Box(Modifier.knock()) { AccountAvatar(a, size = 52.dp, around = call, order = idToOrder[a.id] ?: -1) }
+                                    Column(Modifier.weight(1f)) {
+                                        Text(a.name + " menunggu Anda", style = t.titleMedium)
+                                        Text(title)
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    repeat(buttons?.length() ?: 0) { i ->
+                                        val label = buttons!!.getString(i)
+                                        if (i == 0) Button({ press(a.id, title, label) }, Modifier.weight(1f), shape = corners.small,
+                                            colors = ButtonDefaults.buttonColors(onCall, Color.White)) { Text(label) }
+                                        else OutlinedButton({ press(a.id, title, label) }, Modifier.weight(1f), shape = corners.small,
+                                            border = BorderStroke(1.dp, onCall), colors = ButtonDefaults.outlinedButtonColors(contentColor = onCall)) { Text(label) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                when (viewMode) {
+                    AccountViewMode.GRID -> {
+                        val rows = visible.chunked(cols)
+                        itemsIndexed(rows, key = { _, chunk -> "grid-" + chunk.joinToString("-") { it.id } }) { rowIndex, chunk ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                chunk.forEachIndexed { colIndex, a ->
+                                    Box(Modifier.weight(1f).rise(rowIndex * cols + colIndex)) {
+                                        AccountGridCard(
+                                            a = a, order = idToOrder[a.id] ?: -1,
+                                            enabled = a in usable, updating = updating == a.id, accent = accent,
+                                            recent = recent == a.id, unread = a.id in unread,
+                                            waitingApproval = a.id in approvalsIds, working = a.id in workingIds,
+                                            open = { queue = emptyList(); if (blocked) showTab(5) else open(a.id) },
+                                            save = { name, tags, pinned ->
+                                                prefs.edit().putString(a.id, name).putString("tags-" + a.id, tags)
+                                                    .putBoolean("pin-" + a.id, pinned).apply()
+                                                revision++
+                                            }, all = all, canDelete = updating == null,
+                                            canRefresh = !blocked && a in usable && updating == null,
+                                            refresh = { failed = 0; queue = listOf(a.id) },
+                                            affected = { prefs.affectedGroups(a.id) },
+                                            remove = {
+                                                prefs.removeAccount(a.id, drafts)
+                                                expanded = null; query = ""; filter = AccountFilterMode.ALL; failed = 0
+                                                refreshed()
+                                            },
+                                        )
+                                    }
+                                }
+                                repeat(cols - chunk.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                    AccountViewMode.COMPACT -> {
+                        itemsIndexed(visible, key = { _, it -> "compact-" + it.id }) { index, a ->
+                            Box(Modifier.then(if (motionEnabled) Modifier.animateItem() else Modifier).fillMaxWidth()) {
+                                AccountCompactRow(
+                                    a = a, order = idToOrder[a.id] ?: -1,
+                                    enabled = a in usable, updating = updating == a.id, accent = accent,
+                                    recent = recent == a.id, unread = a.id in unread,
+                                    waitingApproval = a.id in approvalsIds, working = a.id in workingIds,
+                                    open = { queue = emptyList(); if (blocked) showTab(5) else open(a.id) },
+                                    save = { name, tags, pinned ->
+                                        prefs.edit().putString(a.id, name).putString("tags-" + a.id, tags)
+                                            .putBoolean("pin-" + a.id, pinned).apply()
+                                        revision++
+                                    }, all = all, canDelete = updating == null,
+                                    canRefresh = !blocked && a in usable && updating == null,
+                                    refresh = { failed = 0; queue = listOf(a.id) },
+                                    affected = { prefs.affectedGroups(a.id) },
+                                    remove = {
+                                        prefs.removeAccount(a.id, drafts)
+                                        expanded = null; query = ""; filter = AccountFilterMode.ALL; failed = 0
+                                        refreshed()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    AccountViewMode.LIST -> {
+                        itemsIndexed(visible, key = { _, it -> it.id }) { index, a ->
+                            Box(Modifier.then(if (motionEnabled) Modifier.animateItem() else Modifier).rise(index)) {
+                                AccountRow(
+                                    last = live[a.id]?.optString("last").orEmpty(), working = a.id in workingIds,
+                                    live = live[a.id]?.let {
+                                        if (a.id in approvalsIds) "Menunggu Anda" else if (a.id in workingIds) "Sedang menulis" else null
+                                    },
+                                    a = a, order = idToOrder[a.id] ?: -1, expanded = expanded == a.id, enabled = a in usable,
+                                    updating = updating == a.id, accent = accent,
+                                    recent = recent == a.id, unread = a.id in unread,
+                                    expand = { expanded = if (expanded == a.id) null else a.id },
+                                    open = { queue = emptyList(); if (blocked) showTab(5) else open(a.id) },
+                                    save = { name, tags, pinned ->
+                                        prefs.edit().putString(a.id, name).putString("tags-" + a.id, tags)
+                                            .putBoolean("pin-" + a.id, pinned).apply()
+                                        revision++
+                                    }, all = all, canDelete = updating == null,
+                                    canRefresh = !blocked && a in usable && updating == null,
+                                    refresh = { failed = 0; queue = listOf(a.id) },
+                                    affected = { prefs.affectedGroups(a.id) },
+                                    remove = {
+                                        prefs.removeAccount(a.id, drafts)
+                                        expanded = null; query = ""; filter = AccountFilterMode.ALL; failed = 0
+                                        refreshed()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
@@ -324,8 +462,8 @@ fun ColumnScope.Dashboard(ids: List<String>, prefs: SharedPreferences, multi: Bo
     }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp)) {
         val slot = maxWidth / tabIcons.size
-        val at by animateDpAsState(slot * tab, spring(.72f, Spring.StiffnessMediumLow), label = "Tab")
-        // Penanda meluncur ke tab yang dibuka.
+        val at = if (motionEnabled) animateDpAsState(slot * tab, spring(.72f, Spring.StiffnessMediumLow), label = "Tab").value else slot * tab
+        // Penanda meluncur ke tab yang dibuka (instan saat Mode Ringan).
         Box(Modifier.offset { IntOffset(at.roundToPx(), 0) }.width(slot).height(56.dp).background(Color.White.copy(alpha = .12f), corners.medium))
         val taskCache by AppTasks.registry.cacheFlow.collectAsState()
         val activeTasks = remember(taskCache, connected) {
@@ -377,7 +515,7 @@ private fun RefreshAccount(id: String, prefs: SharedPreferences, done: (Boolean)
 }
 
 @Composable
-private fun AccountRow(a: Account, expanded: Boolean, enabled: Boolean, updating: Boolean,
+private fun AccountRow(a: Account, order: Int, expanded: Boolean, enabled: Boolean, updating: Boolean,
     accent: Color, recent: Boolean, unread: Boolean, expand: () -> Unit, open: () -> Unit,
     save: (String, String, Boolean) -> Unit, all: List<Account>, canDelete: Boolean, canRefresh: Boolean,
     refresh: () -> Unit, affected: () -> List<GroupChange>, remove: () -> Unit, live: String? = null,
@@ -395,17 +533,21 @@ private fun AccountRow(a: Account, expanded: Boolean, enabled: Boolean, updating
     }
     val press = remember { MutableInteractionSource() }
     val pressed by press.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .97f else 1f, tween(130, easing = EaseOut), label = "Tekan")
-    val room = roomColor(a.id)
-    Surface(Modifier.fillMaxWidth().graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }, shape = RoundedCornerShape(24.dp)) { Column(Modifier.animateContentSize()) {
+    val scale = if (motionEnabled) animateFloatAsState(if (pressed) .97f else 1f, tween(130, easing = EaseOut), label = "Tekan").value else 1f
+    val room = roomColor(a.id, order)
+    val cardMod = if (motionEnabled) {
+        Modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    val colMod = if (motionEnabled) Modifier.animateContentSize() else Modifier
+    val status = accountStatusText(a, enabled, updating, live == "Menunggu Anda", working, unread, recent)
+    Surface(cardMod, shape = RoundedCornerShape(24.dp)) { Column(colMod) {
         Row(Modifier.clickable(press, LocalIndication.current, enabled, onClick = open).heightIn(min = 108.dp).height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically) {
             // Kamar berwarna milik akun ini.
             Box(Modifier.width(106.dp).fillMaxHeight().background(room, RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
-                Box(if (updating || unread || working) Modifier.bob() else Modifier) { AccountAvatar(a, unread, 82.dp, room) }
+                Box(if (updating || unread || working) Modifier.bob() else Modifier) { AccountAvatar(a, unread, 82.dp, room, order) }
             }
             Column(Modifier.weight(1f).padding(start = 14.dp, top = 12.dp, bottom = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -418,18 +560,8 @@ private fun AccountRow(a: Account, expanded: Boolean, enabled: Boolean, updating
                         contentDescription = if (percent == null) "Kuota belum tersedia" else a.quota
                     }, style = t.titleMedium, color = ink)
                 }
-                Text(when {
-                    !enabled -> "Perbarui WebView"
-                    updating -> "Memperbarui…"
-                    live != null -> live
-                    a.login -> "Perlu masuk"
-                    a.stale && percent != null -> "Kuota terakhir"
-                    recent && percent != null -> "Lanjut chat"
-                    a.pinned -> "Disematkan"
-                    a.tags.isNotBlank() -> a.tags
-                    percent != null -> "Siap"
-                    else -> a.quota
-                }, style = t.bodyMedium, fontWeight = FontWeight.SemiBold, color = if (a.login || live == "Menunggu Anda") accent else c.primary,
+                Text(status, style = t.bodyMedium, fontWeight = FontWeight.SemiBold,
+                    color = if (a.login || live == "Menunggu Anda" || percent == 0) accent else c.primary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (working) Dots()
                 else if (last.isNotBlank()) Text(last, Modifier.padding(top = 3.dp), style = t.bodySmall, color = c.onSurfaceVariant,
@@ -468,10 +600,143 @@ private fun AccountRow(a: Account, expanded: Boolean, enabled: Boolean, updating
             if (canRefresh) TextButton(refresh) { Text("Perbarui kuota") }
         }
     } }
+    AccountActionDialogs(a, all, canDelete, edit, deleting, { edit = false }, { deleting = false }, save, affected, remove)
+}
+
+@Composable
+private fun AccountGridCard(
+    a: Account, order: Int, enabled: Boolean, updating: Boolean, accent: Color,
+    recent: Boolean, unread: Boolean, waitingApproval: Boolean, working: Boolean,
+    open: () -> Unit, save: (String, String, Boolean) -> Unit, all: List<Account>,
+    canDelete: Boolean, canRefresh: Boolean, refresh: () -> Unit,
+    affected: () -> List<GroupChange>, remove: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    val t = MaterialTheme.typography
+    var menu by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    val percent = a.percent
+    val ink = when {
+        percent == null || a.stale -> c.onSurfaceVariant
+        percent < 20 -> accent
+        else -> c.primary
+    }
+    val room = roomColor(a.id, order)
+    val status = accountStatusText(a, enabled, updating, waitingApproval, working, unread, recent)
+    Surface(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = open), shape = RoundedCornerShape(20.dp)) {
+        Column {
+            Box(Modifier.fillMaxWidth().height(92.dp).background(room, RoundedCornerShape(20.dp))) {
+                Box(Modifier.align(Alignment.Center).then(if (updating || unread || working) Modifier.bob() else Modifier)) {
+                    AccountAvatar(a, unread, 64.dp, room, order)
+                }
+                Box(Modifier.align(Alignment.TopEnd)) {
+                    IconButton({ menu = true }, Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "Menu akun", Modifier.size(18.dp)) }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem({ Text(if (a.pinned) "Lepas sematan" else "Sematkan") },
+                            { menu = false; save(a.name, a.tags, !a.pinned) })
+                        DropdownMenuItem({ Text("Perbarui kuota") }, { menu = false; refresh() }, enabled = canRefresh)
+                        DropdownMenuItem({ Text("Ubah nama dan tag") }, { menu = false; edit = true })
+                        HorizontalDivider()
+                        DropdownMenuItem({ Text("Hapus akun", color = c.error) },
+                            { menu = false; deleting = true }, enabled = canDelete)
+                    }
+                }
+            }
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(a.name, Modifier.weight(1f), style = t.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        when { a.quota == "Tanpa batas" -> "∞"; percent == null -> "—"; else -> "$percent%" },
+                        style = t.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = ink,
+                    )
+                }
+                Text(
+                    status,
+                    style = t.labelSmall,
+                    color = if (a.login || waitingApproval || percent == 0) accent else c.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+    AccountActionDialogs(a, all, canDelete, edit, deleting, { edit = false }, { deleting = false }, save, affected, remove)
+}
+
+@Composable
+private fun AccountCompactRow(
+    a: Account, order: Int, enabled: Boolean, updating: Boolean, accent: Color,
+    recent: Boolean, unread: Boolean, waitingApproval: Boolean, working: Boolean,
+    open: () -> Unit, save: (String, String, Boolean) -> Unit, all: List<Account>,
+    canDelete: Boolean, canRefresh: Boolean, refresh: () -> Unit,
+    affected: () -> List<GroupChange>, remove: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    val t = MaterialTheme.typography
+    var menu by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    val percent = a.percent
+    val ink = when {
+        percent == null || a.stale -> c.onSurfaceVariant
+        percent < 20 -> accent
+        else -> c.primary
+    }
+    val status = accountStatusText(a, enabled, updating, waitingApproval, working, unread, recent)
+    Surface(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = open), shape = RoundedCornerShape(14.dp)) {
+        Row(
+            Modifier.heightIn(min = 52.dp).padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AccountAvatar(a, unread, 32.dp, c.surface, order)
+            Column(Modifier.weight(1f)) {
+                Text(a.name, style = t.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    status,
+                    style = t.labelSmall,
+                    color = if (a.login || waitingApproval || percent == 0) accent else c.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                when { a.quota == "Tanpa batas" -> "∞"; percent == null -> "—"; else -> "$percent%" },
+                style = t.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = ink,
+            )
+            Box {
+                IconButton({ menu = true }, Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "Menu akun", Modifier.size(18.dp)) }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text(if (a.pinned) "Lepas sematan" else "Sematkan") },
+                        { menu = false; save(a.name, a.tags, !a.pinned) })
+                    DropdownMenuItem({ Text("Perbarui kuota") }, { menu = false; refresh() }, enabled = canRefresh)
+                    DropdownMenuItem({ Text("Ubah nama dan tag") }, { menu = false; edit = true })
+                    HorizontalDivider()
+                    DropdownMenuItem({ Text("Hapus akun", color = c.error) },
+                        { menu = false; deleting = true }, enabled = canDelete)
+                }
+            }
+        }
+    }
+    AccountActionDialogs(a, all, canDelete, edit, deleting, { edit = false }, { deleting = false }, save, affected, remove)
+}
+
+@Composable
+private fun AccountActionDialogs(
+    a: Account, all: List<Account>, canDelete: Boolean, edit: Boolean, deleting: Boolean,
+    closeEdit: () -> Unit, closeDelete: () -> Unit,
+    save: (String, String, Boolean) -> Unit, affected: () -> List<GroupChange>, remove: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
     if (deleting) {
         val groups = remember(a.id) { affected() }
         val lost = groups.filter { it.remaining.size < 2 }
-        AlertDialog({ deleting = false }, title = { Text("Hapus akun dari HP?") },
+        AlertDialog(closeDelete, title = { Text("Hapus akun dari HP?") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("Profil “${a.name}”, sesi login, dan draf lokalnya akan dihapus dari aplikasi ini. Akun dan obrolan di Muse tetap ada.")
@@ -480,9 +745,9 @@ private fun AccountRow(a: Account, expanded: Boolean, enabled: Boolean, updating
                         lost.joinToString { it.name } + ".", color = c.error)
                 }
             },
-            dismissButton = { TextButton({ deleting = false }) { Text("Batal") } },
+            dismissButton = { TextButton(closeDelete) { Text("Batal") } },
             confirmButton = {
-                Button({ deleting = false; remove() }, enabled = canDelete,
+                Button({ closeDelete(); remove() }, enabled = canDelete,
                     colors = ButtonDefaults.buttonColors(containerColor = c.error, contentColor = c.onError)) {
                     Text("Hapus dari HP")
                 }
@@ -492,7 +757,7 @@ private fun AccountRow(a: Account, expanded: Boolean, enabled: Boolean, updating
         var name by remember { mutableStateOf(a.name) }
         var tags by remember { mutableStateOf(a.tags) }
         val duplicate = all.any { it.id != a.id && it.name.equals(name.trim(), true) }
-        AlertDialog({ edit = false }, title = { Text("Ubah akun") },
+        AlertDialog(closeEdit, title = { Text("Ubah akun") },
             text = {
                 Column {
                     OutlinedTextField(name, { name = it.take(48) }, singleLine = true, isError = duplicate,
@@ -500,9 +765,9 @@ private fun AccountRow(a: Account, expanded: Boolean, enabled: Boolean, updating
                     OutlinedTextField(tags, { tags = it.take(100) }, singleLine = true, label = { Text("Tag") })
                 }
             },
-            confirmButton = { TextButton({ save(name.trim(), tags.trim(), a.pinned); edit = false },
+            confirmButton = { TextButton({ save(name.trim(), tags.trim(), a.pinned); closeEdit() },
                 enabled = name.isNotBlank() && !duplicate) { Text("Simpan") } },
-            dismissButton = { TextButton({ edit = false }) { Text("Batal") } })
+            dismissButton = { TextButton(closeEdit) { Text("Batal") } })
     }
 }
 

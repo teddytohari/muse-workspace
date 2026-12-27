@@ -76,8 +76,16 @@
           <option value="ready">Aktif</option>
           <option value="login">Perlu login</option>
           <option value="unread">Belum dibaca</option>
+          <option value="pinned">Disematkan</option>
         </select>
-        <button id="sort-quota" data-icon="sort" title="Urutkan dari kuota tertinggi" aria-pressed="false">Sisa kuota</button>
+        <label class="sr" for="sort-mode">Urutkan akun</label>
+        <select id="sort-mode" title="Urutkan akun">
+          <option value="pinned">Disematkan</option>
+          <option value="name">Nama A–Z</option>
+          <option value="status">Status</option>
+          <option value="quota">Sisa kuota</option>
+          <option value="recent">Terbaru</option>
+        </select>
       </div>
       <div class="chips" id="tags" role="group" aria-label="Saring menurut tag"></div>
       <div class="account-scroll">
@@ -93,11 +101,16 @@
     <section class="board" data-view="papan" aria-label="Papan akun">
       <header>
         <div><h2 id="board-title">Akun</h2><p id="board-sub"></p></div>
+        <div id="board-view" class="view-switch" role="group" aria-label="Mode tampilan akun">
+          <button type="button" data-mode="grid" aria-pressed="true">Grid</button>
+          <button type="button" data-mode="list" aria-pressed="false">Daftar</button>
+          <button type="button" data-mode="compact" aria-pressed="false">Ringkas</button>
+        </div>
         <button id="board-refresh" class="bare" data-icon="refresh" title="Perbarui semua kuota" aria-label="Perbarui semua kuota"></button>
         <button id="board-best" data-icon="bolt">Pakai akun terbaik</button>
         <button class="primary" id="board-add" data-icon="plus">Tambah akun</button>
       </header>
-      <ul id="stations"></ul>
+      <ul id="stations" data-view-mode="grid"></ul>
     </section>
 
     <section class="chat" data-view="chat" aria-label="Chat">
