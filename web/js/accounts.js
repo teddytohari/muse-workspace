@@ -219,11 +219,11 @@ function avatarFingerprint(dataUrl) {
   return `${dataUrl.length}:${(hash >>> 0).toString(16)}`;
 }
 
-function stationCacheKey(a, i) {
+function stationCacheKey(a, i, avatarTag = avatarFingerprint(a.avatar)) {
   const seen = glance[a.id];
   return [
     a.id, a.alias, a.pinned, a.logged_in, a.direct,
-    avatarFingerprint(a.avatar),
+    avatarTag,
     a.quota?.plan_used_percent ?? '', a.quota?.extra_used_percent ?? '', a.quota?.updated_at_ms ?? '',
     i, unreadAccounts[a.id]?.count ?? 0,
     seen?.working ?? false, seen?.last ?? '', seen?.approvals?.[0]?.title ?? '',
@@ -283,11 +283,12 @@ function renderBoard(filtered) {
   }
   // Kartu yang isinya sama tidak dibuat ulang, supaya fokus dan geraknya tidak terputus.
   const next = list.map((a, i) => {
-    const key = stationCacheKey(a, i);
+    const avatarVal = a.avatar ?? '';
+    const key = stationCacheKey(a, i, avatarVal.length);
     const old = stations.get(a.id);
-    if (old?.key === key) return old.el;
+    if (old && old.key === key && old.avatar === avatarVal) return old.el;
     const el = station(a, i);
-    stations.set(a.id, { key, el });
+    stations.set(a.id, { key, avatar: avatarVal, el });
     return el;
   });
   const keepIds = new Set(list.map((a) => a.id));
