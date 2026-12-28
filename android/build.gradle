@@ -21,6 +21,9 @@ android {
             initWith release
             signingConfig signingConfigs.debug
             matchingFallbacks = ['release']
+            if (project.hasProperty('testApk') && project.property('testApk').toString() != 'false') {
+                applicationIdSuffix '.test'
+            }
         }
     }
     testBuildType 'beta'

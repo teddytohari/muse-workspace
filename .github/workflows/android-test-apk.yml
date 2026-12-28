@@ -1,0 +1,64 @@
+name: Android Test APK
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+on:
+  push:
+    branches: ["implementation/**"]
+    paths:
+      - "android/**"
+      - "host/src/scripts/**"
+      - "produk.json"
+      - "CHANGELOG.md"
+      - ".github/workflows/android-test-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android SDK platform and build tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build test APK (id.ncholis.muse.test)
+        working-directory: android
+        run: ./gradlew --no-daemon assembleBeta -PtestApk
+      - name: Verify test APK metadata and presence
+        working-directory: android
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          apk_dir = pathlib.Path("build/outputs/apk/beta")
+          meta_path = apk_dir / "output-metadata.json"
+          meta = json.loads(meta_path.read_text(encoding="utf-8"))
+          app_id = meta.get("applicationId")
+          assert app_id == "id.ncholis.muse.test", f"Expected id.ncholis.muse.test, got {app_id!r}"
+          elements = meta.get("elements") or []
+          assert elements, "No APK elements found in output-metadata.json"
+          for el in elements:
+              apk = apk_dir / el["outputFile"]
+              assert apk.is_file() and apk.stat().st_size > 0, f"Missing or empty APK: {apk}"
+              digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+              print(f"VERIFIED applicationId={app_id} variant={meta.get('variantName')} file={apk.name} size={apk.stat().st_size} sha256={digest}")
+          PY
+      - name: Upload test APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-workspace-android-test-apk
+          path: |
+            android/build/outputs/apk/beta/*.apk
+            android/build/outputs/apk/beta/output-metadata.json
+          if-no-files-found: error
